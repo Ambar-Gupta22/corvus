@@ -34,6 +34,10 @@ public:
     // Each pair is {toolName, argumentsJson}.
     MockLLM& callTools(std::vector<std::pair<std::string, std::string>> calls);
 
+    // Queue any response as-is, e.g. one carrying providerContent. Tool calls
+    // with an empty id get a unique one, like callTool.
+    MockLLM& respond(LLMResponse response);
+
     // Pops the next queued turn, ignoring `messages` and `tools`. Its text (if
     // any) is sent to onToken as one chunk. An empty queue returns the text
     // "[MockLLM] no queued response" rather than throwing. Not thread-safe.

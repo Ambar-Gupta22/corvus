@@ -333,6 +333,40 @@ calls.
 
 ---
 
+## Era 13 — Message content (December 5–8, 2026)
+
+**Commit:** *(added after merge)*. ([spec](specs/2026-12-05-message-content-design.md))
+
+**Goal.** `Message.content` was one string. Two needs arrive with the first real client: sending
+an image with a question (a camera frame, a game screenshot), and sending each assistant turn back
+**exactly** as the provider produced it. Current Claude models think on every request and sign
+their thinking; the signature is bound to the conversation before it and must come back
+unchanged. A survey showed every major provider has its own version of this (Gemini thought
+signatures, OpenAI and xAI encrypted reasoning, DeepSeek `reasoning_content`, OpenRouter
+`reasoning_details`, Ollama `thinking`), several of which fail with a 400 when it's dropped.
+
+**Key decisions and why**
+- **Two mechanisms for two owners.** `Message::blocks` (text + image parts) is portable and written
+  by the developer. `Message::providerContent` (`{format, json}`) is opaque and written by a
+  client: the provider's own representation of the turn, unknown fields included, sent back
+  verbatim only by the client whose id is in `format`. The portable `content`/`toolCalls` are
+  still filled, so the loop, users and other providers see no difference.
+- **`content` stays;** `blocks` sits next to it (string *or* list, like the providers). New members
+  go last, so existing code and `Message{"user", "hi"}` keep compiling.
+- **Raw image bytes, no URLs:** local models take bytes only, and a URL whose bytes change breaks
+  Claude's signatures. Base64 is done by each client at serialization.
+- **Validate before storing:** `run(blocks)` throws `std::invalid_argument` on an empty list, an
+  image without data or an unsupported media type, with memory untouched.
+- **Format ids name the issuer** (`openai-responses` ≠ `xai-responses`): sealed reasoning only
+  works with whoever produced it.
+- **One transcript rule** for every component that edits history: removing or changing message *i*
+  clears `providerContent` on every later message (memory spec revised to v2.1).
+- Images in tool results are deferred to a client that can test them.
+
+10 new tests (91 cases total). `MockLLM` gained `respond(LLMResponse)` to queue any response.
+
+---
+
 ## What's next
 
 The remaining Phase 1 branches (Anthropic and OpenAI clients, retries, per-tool timeout, SQLite

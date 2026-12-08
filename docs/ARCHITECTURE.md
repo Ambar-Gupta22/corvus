@@ -68,7 +68,7 @@ flowchart TD
     FnTool -.->|schema from| Schema["Schema / schema()"]
     Memory --- InMem["InMemoryMemory"]
 
-    Types["types.h: Message, ToolCall, CancelToken,<br/>ToolContext, ToolResult"]
+    Types["types.h: Message, ContentBlock, ProviderContent,<br/>ToolCall, CancelToken, ToolContext, ToolResult"]
 ```
 
 The value types in `types.h` are used by nearly every box and are left out of the arrows for

@@ -1,6 +1,6 @@
 # Cloud client subsystem — design spec
 
-**Date:** 2026-07-15 · **Revised:** 2026-10-08 (aligned with memory design v2 — system prompt via builder, atomic exchange commits, consecutive-turn merging, prompt caching, cache-aware usage)
+**Date:** 2026-07-15 · **Revised:** 2026-10-08 (aligned with memory design v2 — system prompt via builder, atomic exchange commits, consecutive-turn merging, prompt caching, cache-aware usage) · 2026-12-08 (message content: blocks + provider content, see Revision log)
 **Scope:** Phase 1 branches 1–4 + 11 — `feat/http-transport`, `feat/anthropic-client`, `feat/openai-client`, `feat/retries-backoff`, `feat/usage-cost`.
 **Out of scope (separate specs):** per-tool timeout, SqliteMemory, memory trim/backstop, arg validation, Calculator, ToolGuard/HttpRequest.
 
@@ -155,7 +155,10 @@ Both clients share one internal shape: build request JSON from `(messages, tools
 ### Shared internals and configuration
 
 - `SseParser` (internal): stateful byte feeder — buffers chunks, splits events on blank lines, emits `(event, data)` pairs; handles CRLF and multi-line `data:`. Both clients drive it from their `ChunkCallback`.
-- `Message` already round-trips provider wire formats (Phase 0 hardening) — no type changes.
+- **Message content (revised 2026-12-08).** `Message` gained `blocks` (text + image parts) and `providerContent` (the provider's exact copy of an assistant turn); `LLMResponse` gained `providerContent`. Both clients follow the handoff in the [message-content spec](2026-12-05-message-content-design.md#handoff-to-the-client-prs-requirements-not-code-in-this-pr):
+  - **Anthropic:** format id `anthropic-messages`. Store the full assistant `content` array (assembled from stream deltas, `thinking_delta` and `signature_delta` included) in `providerContent.json`, fill `text`/`toolCalls` as before, and send it back verbatim for messages with that id. Image blocks → `{"type":"image","source":{"type":"base64",…}}`. On the "block is bound to a different conversation" 400, drop provider content from the request and retry once. Turn merging still applies.
+  - **OpenAI:** image blocks → `input_image` data URLs. Only the Responses API sends reasoning back, so the Chat Completions choice below is revisited by `feat/client-contract`.
+  - Every client re-checks image blocks and applies its provider's size limits before sending.
 
 ```cpp
 struct ClientOptions {
@@ -215,3 +218,8 @@ CI: existing 3-OS matrix + sanitizers unchanged; FetchContent pins exact release
 | 5 | `feat/usage-cost` | `RunResult` usage/cost aggregation + `withPricing` / `withCachePricing` |
 
 Each PR: green 3-OS CI, tests included, squash-merged. Milestone when all merged: quickstart against a real API.
+
+## Revision log
+
+- **2026-10-08:** aligned with memory design v2 (system prompt via builder, atomic exchange commits, consecutive-turn merging, prompt caching, cache-aware usage).
+- **2026-12-08:** pre-code revision for [message content](2026-12-05-message-content-design.md): "`Message` … no type changes" replaced by the provider-content and image handoff (Clients → Shared internals).

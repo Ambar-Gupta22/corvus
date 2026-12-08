@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "corvus/llm_client.h"
 #include "corvus/memory.h"
@@ -102,6 +103,18 @@ public:
     std::future<RunResult> runAsync(const std::string& task, CancelToken token = {},
                                     AgentCallbacks callbacks = {});
 
+    // Multi-part task (e.g. a camera frame and a question). Becomes one user
+    // message with these blocks, in order:
+    //   agent.run({corvus::imageBlock(jpegBytes, "image/jpeg"),
+    //              corvus::textBlock("Is the path ahead clear?")});
+    // Throws std::invalid_argument before anything is stored if the list is
+    // empty, an image has no data, or an image's media type is not
+    // image/jpeg, image/png, image/gif or image/webp (runAsync: at
+    // future.get()). Otherwise the same semantics as the string overloads.
+    RunResult run(std::vector<ContentBlock> task, const AgentCallbacks& callbacks = {});
+    std::future<RunResult> runAsync(std::vector<ContentBlock> task, CancelToken token = {},
+                                    AgentCallbacks callbacks = {});
+
 private:
     // Everything a run needs, owned by shared_ptr so an in-flight run keeps
     // it alive independently of the Agent object.
@@ -115,7 +128,8 @@ private:
         std::atomic<bool> running{false};
     };
 
-    static RunResult runImpl(const std::shared_ptr<State>& state, const std::string& task,
+    // `task` is the user message that starts the run (already validated).
+    static RunResult runImpl(const std::shared_ptr<State>& state, Message task,
                              const AgentCallbacks& callbacks, const CancelToken& token);
 
     std::shared_ptr<State> state_;

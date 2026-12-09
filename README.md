@@ -36,7 +36,7 @@ auto pending = agent.runAsync("Inspect the loading dock", cancel);  // your loop
 > **Early development. Here is exactly what works today.**
 >
 > - ✅ **Shipped and tested:** the agent loop, typed tools, tool registry, memory, async runs with streaming and cancellation, the offline test harness, and a hardened HTTP transport. CI-gated on Linux, macOS, and Windows with ASan, UBSan, and TSan.
-> - 🚧 **Landing now, PR by PR:** real model backends. Anthropic and OpenAI (Phase 1), local models via llama.cpp and Ollama (Phase 2), MCP (Phase 3). Until then, agents run against the built-in `MockLLM`.
+> - 🚧 **Landing now, PR by PR:** real model backends. Anthropic, OpenAI, and any OpenAI-compatible endpoint such as DeepSeek, Grok, Gemini or OpenRouter (Phase 1), local models via llama.cpp and Ollama (Phase 2), MCP (Phase 3). Until then, agents run against the built-in `MockLLM`.
 > - `corvus` is a working name.
 >
 > ⭐ **Star or watch the repo** to follow along as the backends land.
@@ -162,7 +162,7 @@ std::future<RunResult> pending = agent.runAsync("Plan a route to the dock", canc
 // ... keep spinning your ROS2 node or rendering frames ...
 if (shutdownRequested) cancel.cancel();
 
-RunResult result = pending.get();  // result.completed == false if cancelled
+RunResult result = pending.get();  // result.end == RunEnd::Cancelled if cancelled
 ```
 
 You can safely destroy the `Agent` while a run is in flight: the future keeps everything it needs alive.
@@ -193,7 +193,7 @@ auto agent = AgentBuilder()
     .build();
 ```
 
-Runs are bounded by default, whatever the model sends back: at most 16 tool calls per model response, 64 per run, and 64 KiB per tool result (long results keep their beginning and end). Each limit can be changed on the builder, and `RunResult` reports how many calls were executed, denied, or skipped.
+Runs are bounded by default, whatever the model sends back: at most 16 tool calls per model response, 64 per run, and 64 KiB per tool result (long results keep their beginning and end). Each limit can be changed on the builder, and `RunResult` reports how many calls were executed, denied, or skipped, and why the run ended (`result.end`: answered, cancelled, out of iterations, or cut off, refused or filtered by the model). Cancelling stops further tools from starting, even mid-turn.
 
 ### Test agents like normal code
 

@@ -49,9 +49,7 @@ MockLLM& MockLLM::respond(LLMResponse response) {
     return *this;
 }
 
-LLMResponse MockLLM::complete(const std::vector<Message>& /*messages*/,
-                              const std::vector<ToolSpec>& /*tools*/,
-                              const TokenCallback& onToken) {
+LLMResponse MockLLM::complete(const LLMRequest& request) {
     if (queue_.empty()) {
         // Defensive default: a real backend always answers something.
         LLMResponse r;
@@ -62,8 +60,8 @@ LLMResponse MockLLM::complete(const std::vector<Message>& /*messages*/,
     queue_.pop_front();
 
     // Emulate streaming for the text path so onToken-based tests have signal.
-    if (onToken && !r.text.empty()) {
-        onToken(r.text);
+    if (request.onToken && !r.text.empty()) {
+        request.onToken(r.text);
     }
     return r;
 }

@@ -213,14 +213,14 @@ TEST_CASE("MockLLM::respond fills only missing tool-call ids, uniquely") {
     r.toolCalls.push_back(ToolCall{"", "c", "{}"});
     mock.respond(r).callTool("d", "{}");
 
-    LLMResponse first = mock.complete({}, {});
+    LLMResponse first = mock.complete({});
     REQUIRE(first.toolCalls.size() == 3);
     CHECK_FALSE(first.toolCalls[0].id.empty());
     CHECK(first.toolCalls[1].id == "given-id");
     CHECK_FALSE(first.toolCalls[2].id.empty());
     CHECK(first.toolCalls[0].id != first.toolCalls[2].id);
 
-    LLMResponse second = mock.complete({}, {});
+    LLMResponse second = mock.complete({});
     REQUIRE(second.toolCalls.size() == 1);
     CHECK(second.toolCalls[0].id != first.toolCalls[0].id);
     CHECK(second.toolCalls[0].id != first.toolCalls[2].id);

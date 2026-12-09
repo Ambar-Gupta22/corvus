@@ -1,5 +1,8 @@
 #include <doctest/doctest.h>
 
+#include <stdexcept>
+#include <string>
+
 #include "corvus/tool.h"
 #include "corvus/tool_registry.h"
 
@@ -47,4 +50,27 @@ TEST_CASE("OverwritePolicy::Replace replaces deliberately") {
 TEST_CASE("registering a null tool throws") {
     ToolRegistry reg;
     CHECK_THROWS(reg.registerTool(nullptr));
+}
+
+TEST_CASE("tool names every provider accepts register") {
+    ToolRegistry reg;
+    for (const std::string& name :
+         {std::string("calc"), std::string("_x"), std::string("get-weather"),
+          std::string("move_to2"), std::string("A"), std::string(64, 'a')}) {
+        CAPTURE(name);
+        CHECK_NOTHROW(reg.registerTool(trivial(name)));
+    }
+    CHECK(reg.size() == 6);
+}
+
+TEST_CASE("tool names a provider would reject throw at registration") {
+    ToolRegistry reg;
+    for (const std::string& name :
+         {std::string(""), std::string("get weather"), std::string("fs/read"), std::string("a.b"),
+          std::string("1tool"), std::string("-x"), std::string("ns:tool"),
+          std::string("caf\xC3\xA9"), std::string(65, 'a')}) {
+        CAPTURE(name);
+        CHECK_THROWS_AS(reg.registerTool(trivial(name)), std::invalid_argument);
+    }
+    CHECK(reg.size() == 0);
 }

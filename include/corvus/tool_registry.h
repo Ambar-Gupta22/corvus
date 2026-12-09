@@ -21,7 +21,10 @@ enum class OverwritePolicy { Error, Replace };
 class ToolRegistry {
 public:
     // Adds `tool` under tool->name(). Throws std::invalid_argument if `tool`
-    // is null, or if the name is taken and `policy` is Error.
+    // is null, if the name is taken and `policy` is Error, or if the name is
+    // not one every provider accepts: a letter or '_' first, then letters,
+    // digits, '_' or '-', at most 64 characters (^[A-Za-z_][A-Za-z0-9_-]{0,63}$).
+    // Checking here turns a 400 on every request into an error at startup.
     void registerTool(ToolPtr tool, OverwritePolicy policy = OverwritePolicy::Error);
 
     // The tool registered under `name`, or nullptr if there is none.

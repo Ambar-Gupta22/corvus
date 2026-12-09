@@ -39,6 +39,16 @@ MockLLM& MockLLM::callTools(std::vector<std::pair<std::string, std::string>> cal
     return *this;
 }
 
+MockLLM& MockLLM::respond(LLMResponse response) {
+    for (auto& call : response.toolCalls) {
+        if (call.id.empty()) {
+            call.id = "mock-call-" + std::to_string(nextId_++);
+        }
+    }
+    queue_.push_back(std::move(response));
+    return *this;
+}
+
 LLMResponse MockLLM::complete(const std::vector<Message>& /*messages*/,
                               const std::vector<ToolSpec>& /*tools*/,
                               const TokenCallback& onToken) {

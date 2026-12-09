@@ -13,6 +13,10 @@ namespace corvus {
 struct LLMResponse {
     std::string text;
     std::vector<ToolCall> toolCalls;
+    // The provider's exact copy of this turn (see ProviderContent in types.h).
+    // The loop stores it on the assistant message it records. Empty if the
+    // client has nothing to round-trip.
+    ProviderContent providerContent;
 };
 
 // Tool description handed to the model so it knows what it may call.
@@ -36,6 +40,10 @@ public:
 
     // One completion turn. `tools` may be empty. `onToken`, if set, receives
     // streamed text chunks. Implementations must support native tool calling.
+    // Rendering each message: use `providerContent.json` in place of the
+    // portable fields when `providerContent.format` is this client's own id;
+    // otherwise render `content` or, if non-empty, `blocks` (re-check image
+    // blocks and apply the provider's size limits).
     virtual LLMResponse complete(const std::vector<Message>& messages,
                                  const std::vector<ToolSpec>& tools,
                                  const TokenCallback& onToken = nullptr) = 0;

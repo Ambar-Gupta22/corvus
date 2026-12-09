@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace corvus {
 
@@ -99,6 +101,52 @@ AgentLimits limitsWithIterations(int maxIterations) {
     return limits;
 }
 
+Message textTask(const std::string& task) {
+    Message msg;
+    msg.role = "user";
+    msg.content = task;
+    return msg;
+}
+
+bool isSupportedImageType(const std::string& mediaType) {
+    return mediaType == "image/jpeg" || mediaType == "image/png" || mediaType == "image/gif" ||
+           mediaType == "image/webp";
+}
+
+// Validates a multi-part task and wraps it in the run's user message. Throws
+// std::invalid_argument before anything is stored or sent.
+Message blockTask(std::vector<ContentBlock> blocks) {
+    if (blocks.empty()) {
+        throw std::invalid_argument("corvus: run() received an empty content block list");
+    }
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+        const ContentBlock& b = blocks[i];
+        switch (b.kind) {
+            case ContentBlock::Kind::Text:
+                break;  // empty text is harmless
+            case ContentBlock::Kind::Image:
+                if (b.data.empty()) {
+                    throw std::invalid_argument("corvus: image block " + std::to_string(i) +
+                                                " has no data");
+                }
+                if (!isSupportedImageType(b.mediaType)) {
+                    throw std::invalid_argument(
+                        "corvus: image block " + std::to_string(i) + " has media type '" +
+                        b.mediaType +
+                        "'; supported: image/jpeg, image/png, image/gif, image/webp");
+                }
+                break;
+            default:
+                throw std::invalid_argument("corvus: content block " + std::to_string(i) +
+                                            " has an unknown kind");
+        }
+    }
+    Message msg;
+    msg.role = "user";
+    msg.blocks = std::move(blocks);
+    return msg;
+}
+
 }  // namespace
 
 Agent::Agent(LLMClientPtr llm, ToolRegistryPtr registry, MemoryPtr memory, Strategy strategy,
@@ -119,7 +167,7 @@ Agent::Agent(LLMClientPtr llm, ToolRegistryPtr registry, MemoryPtr memory, Strat
 
 RunResult Agent::run(const std::string& task, const AgentCallbacks& callbacks) {
     CancelToken none;
-    return runImpl(state_, task, callbacks, none);
+    return runImpl(state_, textTask(task), callbacks, none);
 }
 
 std::future<RunResult> Agent::runAsync(const std::string& task, CancelToken token,
@@ -129,11 +177,27 @@ std::future<RunResult> Agent::runAsync(const std::string& task, CancelToken toke
     // flight. A concurrent-run logic_error surfaces at future.get().
     auto state = state_;
     return std::async(std::launch::async, [state, task, token, callbacks]() {
-        return runImpl(state, task, callbacks, token);
+        return runImpl(state, textTask(task), callbacks, token);
     });
 }
 
-RunResult Agent::runImpl(const std::shared_ptr<State>& state, const std::string& task,
+RunResult Agent::run(std::vector<ContentBlock> task, const AgentCallbacks& callbacks) {
+    CancelToken none;
+    return runImpl(state_, blockTask(std::move(task)), callbacks, none);
+}
+
+std::future<RunResult> Agent::runAsync(std::vector<ContentBlock> task, CancelToken token,
+                                       AgentCallbacks callbacks) {
+    // Validation runs on the worker, so a bad task surfaces at future.get()
+    // like every other run error.
+    auto state = state_;
+    return std::async(std::launch::async,
+                      [state, task = std::move(task), token, callbacks]() mutable {
+                          return runImpl(state, blockTask(std::move(task)), callbacks, token);
+                      });
+}
+
+RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
                          const AgentCallbacks& callbacks, const CancelToken& token) {
     RunningGuard guard(state->running);
 
@@ -149,10 +213,7 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, const std::string&
         specs.push_back(std::move(spec));
     }
 
-    Message userMsg;
-    userMsg.role = "user";
-    userMsg.content = task;
-    state->memory->append(userMsg);
+    state->memory->append(task);
 
     // Strategy currently routes through the native tool-calling loop. ReAct /
     // PlanAndExecute specialize this in later phases (builder rejects them
@@ -180,6 +241,7 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, const std::string&
             Message finalMsg;
             finalMsg.role = "assistant";
             finalMsg.content = response.text;
+            finalMsg.providerContent = response.providerContent;
             state->memory->append(finalMsg);
             result.output = response.text;
             result.completed = true;
@@ -193,6 +255,9 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, const std::string&
         assistantMsg.role = "assistant";
         assistantMsg.content = response.text;
         assistantMsg.toolCalls = response.toolCalls;
+        // Kept verbatim so the client can send the turn back exactly as
+        // received (e.g. Claude's signed thinking blocks).
+        assistantMsg.providerContent = response.providerContent;
         state->memory->append(assistantMsg);
         if (!response.text.empty()) {
             result.output = response.text;  // best answer so far, if we stop early

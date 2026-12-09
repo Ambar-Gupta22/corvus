@@ -1,6 +1,6 @@
 # Memory management design — corvus
 
-**Date:** 2026-07-04 · **Revised:** 2026-10-08 (v2, see §17)
+**Date:** 2026-07-04 · **Revised:** 2026-10-08 (v2, see §17) · 2026-12-08 (v2.1, provider content transcript rule)
 **Status:** Accepted (decision record)
 **Resolves:** open decision #5 in CLAUDE.md (memory trimming) and expands it into a full memory roadmap.
 **Related:** [2026-06-29-jarvis-cpp-design.md](2026-06-29-jarvis-cpp-design.md) (main design), [2026-07-15-cloud-clients-design.md](2026-07-15-cloud-clients-design.md) (error contract, system extraction, prompt caching), [phase-0-explained.md](../history/phase-0-explained.md) §5.
@@ -88,6 +88,7 @@ A pure, dependency-free pass over the viewed history before it is sent. Defense 
 1. Drop an assistant turn whose `toolCalls` are not **all** answered by following `role == "tool"` messages (match by `toolCallId`), together with its partial results — an incomplete exchange is removed as a unit.
 2. Drop `role == "tool"` messages whose `toolCallId` has no preceding request.
 3. Never reorder, rewrite content, or invent messages.
+4. **Transcript rule** (v2.1, [message-content spec decision 6](2026-12-05-message-content-design.md)): when it drops message *i*, clear `providerContent` on every message after *i* in the request. Providers bind sealed reasoning (Claude's thinking signatures) to everything before it, so a later block sent after an earlier drop fails with a 400; cleared, the turn is rebuilt from its portable fields and works.
 
 Every drop is reported through `onContextTrim` (§11) with source `Sanitizer`. **Merging consecutive same-role turns is the client's job** (wire format), not the sanitizer's: e.g. Anthropic tool results (a user-role turn) followed by a new user task are merged into one user turn by `AnthropicClient`.
 
@@ -112,6 +113,8 @@ Trimming only ever drops **old, completed** exchanges, oldest first. It must nev
 3. **Half of a tool exchange.** An assistant-with-`toolCalls` message and all its paired tool results are one atomic unit — drop all or none. Providers reject orphaned tool results.
 
 Because 2 and 3 are structural, a policy configured "too small" cannot produce an invalid request — the view simply exceeds the soft target to stay valid. The builder validates only nonsense (`k < 1`, negative slack).
+
+**Provider content (transcript rule, v2.1).** A cut removes messages from the front, so every retained message that existed at the cut point loses its `providerContent` (cleared in the view, same rule as §5.4); messages appended after the cut keep theirs, because their prefix starts at the cut. The view tracks which messages existed at the current cut and clears only those. With batched trimming (below) this costs the old reasoning once per jump, not every turn; strict sliding strips it on every turn, one more reason it is cache-hostile.
 
 **Batched trimming (cache rule).** Providers cache the request *prefix* (Anthropic `cache_control` breakpoints, OpenAI automatic caching); a cache hit costs roughly a tenth of a normal input token. A strict sliding window changes the prefix on every request, so every call pays full price for the whole history — on long agent loops a several-fold cost and latency penalty. Every count/token policy therefore cuts in **jumps**: when the view exceeds its high-water mark, it cuts back to the low-water mark, then stays put until the high mark is hit again. The cut point is monotonic. Strict sliding is available but opt-in and documented as cache-hostile.
 
@@ -151,6 +154,8 @@ Proactive policies reduce overflow; they cannot eliminate it (model swaps, estim
 
 **Learned cap.** After a recovery, the agent remembers ~80% of the size of the request that overflowed (chars in Phase 1; tokens once a `TokenCounter` exists) and pre-trims later requests to that cap for its lifetime — the model is fixed per agent, so the same overflow would otherwise recur and cost a failed call every turn.
 
+Steps 1 and 2 edit the request, so they apply the transcript rule (§5.4) to the request copy: after the first truncated or dropped message, `providerContent` is cleared on every later message. The store keeps its provider content.
+
 The backstop **never mutates the store** — it shapes the outgoing request only. Belt (policy, proactive) + suspenders (backstop, reactive). The backstop exists under **all** policies including unbounded.
 
 ## 10. Persistence — `SqliteMemory` (Phase 1)
@@ -159,7 +164,7 @@ Industry-grade persistence decisions, made now because each is a breaking schema
 
 - **Sessions.** `sqlite(path, sessionId)`; omitted id = `"default"`. One database file holds many independent conversations (the equivalent of LangGraph's `thread_id`). `clear()` clears only its own session.
 - **Versioned schema.** A `meta` table carries `schema_version`; opening runs forward migrations in a transaction; opening a database from a *newer* corvus fails loudly instead of misreading it.
-- **Forward-compatible rows.** Each message is stored as a JSON document (the full `Message`) plus indexed columns (`session_id`, `seq`, `role`). New `Message` fields — images, provider thinking blocks that must round-trip verbatim — need no column migration.
+- **Forward-compatible rows.** Each message is stored as a JSON document (the full `Message`) plus indexed columns (`session_id`, `seq`, `role`). New `Message` fields — images, provider thinking blocks that must round-trip verbatim — need no column migration. Since v2.1 these exist as `Message::blocks` (image bytes need a JSON encoding or a side table: decided in the SqliteMemory spec) and `Message::providerContent` (stored verbatim, so a reopened session keeps its reasoning).
 - **Transactional writes.** `appendAll` = one transaction (§6). WAL mode for concurrent readers.
 - **Load-time repair.** Opening a session runs the §5 sanitizer over stored history; anything dropped is logged once, not silently ignored.
 - **Retention.** Keep-all by default; `.retain(n)` optional (§4.2).
@@ -177,6 +182,7 @@ Decorator: is-a `Memory`, has-a `Memory` (the raw store) **and an `LLMClient` ha
 
 - The decision "memory may call an LLM" is confined to this one class; the user opted in by passing the client. `context()` on every other implementation remains pure and non-blocking.
 - Summaries are regenerated only when the cut point moves (§7 batching), so the `[system] + [summary]` prefix stays stable and cacheable between cuts.
+- Replacing exchanges with a summary is a removal, so the transcript rule (§5.4) applies: retained messages that existed when the summary was made lose their `providerContent`.
 - Summarization failures degrade gracefully: fall back to plain trimming for that turn; never fail the run because compression failed.
 - Deliberately **after** Phase 2: correct summary triggering wants token counting, and cheap bounded memory must exist first (YAGNI).
 
@@ -255,3 +261,4 @@ auto f = AgentBuilder().withModel(m)
 
 - **v1 (2026-07-04):** composable policies, honest guarantees, trim rules, overflow backstop, phasing.
 - **v2 (2026-10-08):** production-hardening review. Added: system prompt as agent config (§4.1); store vs view separation and bounded RAM under a policy (§4.2); request assembly (§4.3); sanitizer (§5); atomic exchange commits + `appendAll` (§6); structural in-flight pin replacing the 4–6 message floor (§7); batched, cache-friendly trimming (§7, §8); request-level backstop with a learned cap that rethrows the typed error instead of a `RunResult` error (§9, aligned with the cloud error contract); SqliteMemory sessions, schema versioning, JSON rows, load-time repair (§10); observability (§11); head+tail truncation. The `Memory` seam is now "additive only" instead of "unchanged" (one new method with a default).
+- **v2.1 (2026-12-08):** pre-code revision for [message content](2026-12-05-message-content-design.md) (decision 6). `Message` gained `blocks` and `providerContent`; every component that removes or changes history (sanitizer §5.4, view cuts §7, backstop §9, summaries §12) clears `providerContent` on the messages after the edit. SqliteMemory rows carry both fields (§10).

@@ -370,7 +370,8 @@ signatures, OpenAI and xAI encrypted reasoning, DeepSeek `reasoning_content`, Op
 
 ## Era 14 — Client contract (December 8–9, 2026)
 
-**Commit:** *(added after merge)*. ([spec](specs/2026-12-08-client-contract-design.md))
+**Commit:** `0557466` ([PR #12](https://github.com/Ambar-Gupta22/corvus/pull/12)).
+([spec](specs/2026-12-08-client-contract-design.md))
 
 **Goal.** Checking the message-content work against the cloud-clients spec found gaps that every
 real client would hit: the model call never saw the `CancelToken`, the loop couldn't tell *why*

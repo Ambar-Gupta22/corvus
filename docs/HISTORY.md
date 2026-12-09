@@ -335,7 +335,8 @@ calls.
 
 ## Era 13 — Message content (December 5–8, 2026)
 
-**Commit:** *(added after merge)*. ([spec](specs/2026-12-05-message-content-design.md))
+**Commit:** `3688201` ([PR #11](https://github.com/Ambar-Gupta22/corvus/pull/11)).
+([spec](specs/2026-12-05-message-content-design.md))
 
 **Goal.** `Message.content` was one string. Two needs arrive with the first real client: sending
 an image with a question (a camera frame, a game screenshot), and sending each assistant turn back

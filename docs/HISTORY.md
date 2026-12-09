@@ -368,6 +368,38 @@ signatures, OpenAI and xAI encrypted reasoning, DeepSeek `reasoning_content`, Op
 
 ---
 
+## Era 14 — Client contract (December 8–9, 2026)
+
+**Commit:** *(added after merge)*. ([spec](specs/2026-12-08-client-contract-design.md))
+
+**Goal.** Checking the message-content work against the cloud-clients spec found gaps that every
+real client would hit: the model call never saw the `CancelToken`, the loop couldn't tell *why*
+the model stopped (a cut-off answer looked complete and a half-written tool call would run), any
+string was accepted as a tool name (then every request failed with a 400), and tools still ran
+after a cancel. They change public headers, so they land while `MockLLM` is the only client.
+
+**Key decisions and why**
+- **`complete(const LLMRequest&)`** instead of three arguments, carrying the run's token. A struct
+  grows without breaking every client again. **Breaking change** for anyone who implemented
+  `LLMClient` (pre-1.0; one signature).
+- **`StopReason` on `LLMResponse`** (`Complete`/`MaxTokens`/`Refusal`/`Filtered`; unknown →
+  `Complete`). A non-`Complete` stop runs **none** of that response's tools (the safe default for
+  a robot) and ends the run; a text-only partial answer is kept so "continue" works.
+- **`RunResult::end`** (`RunEnd`) says why a run ended; `completed` stays and equals
+  `end == Answered`.
+- **Cancel checked at two more points:** right after the model returns (the late response is
+  dropped) and before each tool (later calls skipped with `ERROR: skipped: run cancelled`, still
+  paired). A running tool is never interrupted.
+- **Tool names checked at registration** against `^[A-Za-z_][A-Za-z0-9_-]{0,63}$`, the set every
+  target provider accepts.
+- **Client plan revised:** OpenAI moves to the Responses API (the only OpenAI API that sends
+  reasoning back); a new `OpenAICompatibleClient` covers every Chat-Completions clone and maps
+  tool-call ids a provider would reject.
+
+11 new tests (102 cases total).
+
+---
+
 ## What's next
 
 The remaining Phase 1 branches (Anthropic and OpenAI clients, retries, per-tool timeout, SQLite

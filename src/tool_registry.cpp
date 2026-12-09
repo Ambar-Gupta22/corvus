@@ -1,15 +1,48 @@
 #include "corvus/tool_registry.h"
 
+#include <cstddef>
 #include <stdexcept>
 
 namespace corvus {
+
+namespace {
+
+constexpr std::size_t kMaxToolNameLength = 64;
+
+bool isAsciiLetter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+bool isAsciiDigit(char c) { return c >= '0' && c <= '9'; }
+
+// The tool-name set every target provider accepts: OpenAI allows no dots,
+// Gemini needs a letter or '_' first, and 64 is the lowest length limit.
+// Throws std::invalid_argument naming the rule that failed.
+void checkToolName(const std::string& name) {
+    const std::string prefix = "corvus: tool name '" + name + "' ";
+    if (name.empty()) {
+        throw std::invalid_argument("corvus: tool name is empty");
+    }
+    if (name.size() > kMaxToolNameLength) {
+        throw std::invalid_argument(prefix + "is longer than 64 characters");
+    }
+    if (!isAsciiLetter(name[0]) && name[0] != '_') {
+        throw std::invalid_argument(prefix + "must start with a letter or '_'");
+    }
+    for (char c : name) {
+        if (!isAsciiLetter(c) && !isAsciiDigit(c) && c != '_' && c != '-') {
+            throw std::invalid_argument(prefix +
+                                        "may contain only letters, digits, '_' and '-'");
+        }
+    }
+}
+
+}  // namespace
 
 void ToolRegistry::registerTool(ToolPtr tool, OverwritePolicy policy) {
     if (!tool) {
         throw std::invalid_argument("corvus: registerTool() received a null tool");
     }
-    std::lock_guard<std::mutex> lock(mutex_);
     const std::string name = tool->name();
+    checkToolName(name);
+    std::lock_guard<std::mutex> lock(mutex_);
     if (policy == OverwritePolicy::Error && tools_.count(name) != 0) {
         throw std::invalid_argument("corvus: tool '" + name +
                                     "' is already registered — pass OverwritePolicy::Replace to "

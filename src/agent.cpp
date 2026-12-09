@@ -101,6 +101,36 @@ AgentLimits limitsWithIterations(int maxIterations) {
     return limits;
 }
 
+// How the run ends when the model stops for a reason other than Complete.
+RunEnd endFor(StopReason reason) {
+    switch (reason) {
+        case StopReason::MaxTokens:
+            return RunEnd::MaxTokens;
+        case StopReason::Refusal:
+            return RunEnd::Refusal;
+        case StopReason::Filtered:
+            return RunEnd::Filtered;
+        case StopReason::Complete:
+        default:
+            return RunEnd::Answered;
+    }
+}
+
+// RunResult::output when such a stop leaves no text at all.
+std::string stopMarker(StopReason reason) {
+    switch (reason) {
+        case StopReason::MaxTokens:
+            return "[stopped: max_tokens]";
+        case StopReason::Refusal:
+            return "[stopped: refusal]";
+        case StopReason::Filtered:
+            return "[stopped: filtered]";
+        case StopReason::Complete:
+        default:
+            return "[stopped]";
+    }
+}
+
 Message textTask(const std::string& task) {
     Message msg;
     msg.role = "user";
@@ -221,12 +251,17 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
     const AgentLimits& limits = state->limits;
     int callsThisRun = 0;  // processed calls, counted against maxToolCallsPerRun
 
+    auto endCancelled = [&result](int iterations) {
+        result.output = "[cancelled]";
+        result.iterations = iterations;
+        result.completed = false;
+        result.end = RunEnd::Cancelled;
+        return result;
+    };
+
     for (int i = 0; i < limits.maxIterations; ++i) {
         if (token.cancelled()) {
-            result.output = "[cancelled]";
-            result.iterations = i;
-            result.completed = false;
-            return result;
+            return endCancelled(i);
         }
 
         result.iterations = i + 1;
@@ -234,8 +269,42 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
             callbacks.onStep(i + 1);
         }
 
-        LLMResponse response = state->llm->complete(state->memory->context(), specs,
-                                                    callbacks.onToken);
+        LLMRequest request;
+        request.messages = state->memory->context();
+        request.tools = specs;
+        request.onToken = callbacks.onToken;
+        request.cancel = token;  // lets the client abort the request mid-stream
+        LLMResponse response = state->llm->complete(request);
+
+        // Cancel means "stop acting": a response that arrives after it is
+        // dropped (not stored, none of its tools run).
+        if (token.cancelled()) {
+            return endCancelled(i + 1);
+        }
+
+        // Cut off, refused or filtered: run none of its tools (a cut-off tool
+        // call may be half-written) and end the run. A text-only turn is kept
+        // so the user can say "continue"; a turn with tool calls is not, since
+        // its calls would have no paired results.
+        if (response.stopReason != StopReason::Complete) {
+            const bool hasContent =
+                !response.text.empty() || !response.providerContent.empty();
+            if (response.toolCalls.empty() && hasContent) {
+                Message partialMsg;
+                partialMsg.role = "assistant";
+                partialMsg.content = response.text;
+                partialMsg.providerContent = response.providerContent;
+                state->memory->append(partialMsg);
+            }
+            if (!response.text.empty()) {
+                result.output = response.text;
+            } else if (result.output.empty()) {
+                result.output = stopMarker(response.stopReason);
+            }
+            result.completed = false;
+            result.end = endFor(response.stopReason);
+            return result;
+        }
 
         if (response.toolCalls.empty()) {
             Message finalMsg;
@@ -245,6 +314,7 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
             state->memory->append(finalMsg);
             result.output = response.text;
             result.completed = true;
+            result.end = RunEnd::Answered;
             return result;
         }
 
@@ -265,7 +335,8 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
 
         // Every requested call gets exactly one paired result, even when it is
         // skipped or denied: providers reject an unanswered tool call. Check
-        // order: per-turn cap -> per-run cap -> lookup -> gate -> execute.
+        // order: cancelled -> per-turn cap -> per-run cap -> lookup -> gate ->
+        // execute.
         for (std::size_t k = 0; k < response.toolCalls.size(); ++k) {
             const ToolCall& call = response.toolCalls[k];
             if (callbacks.onToolCall) {
@@ -273,7 +344,12 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
             }
 
             ToolResult toolResult;
-            if (k >= static_cast<std::size_t>(limits.maxToolCallsPerTurn)) {
+            if (token.cancelled()) {
+                // Cancel fired during an earlier tool or the gate: start no
+                // more tools (a running one is never interrupted).
+                toolResult = ToolResult::fatal("skipped: run cancelled");
+                ++result.toolCallsSkipped;
+            } else if (k >= static_cast<std::size_t>(limits.maxToolCallsPerTurn)) {
                 toolResult = ToolResult::fatal("skipped: per-turn tool call limit (" +
                                                std::to_string(limits.maxToolCallsPerTurn) +
                                                ") reached");
@@ -320,10 +396,17 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
             toolMsg.toolCallId = call.id;  // pairs this result with the request
             state->memory->append(toolMsg);
         }
+
+        // Cancelled during this turn's tools: end now rather than asking the
+        // model again.
+        if (token.cancelled()) {
+            return endCancelled(i + 1);
+        }
     }
 
     // Reached the iteration cap without a final answer (loop guard).
     result.completed = false;
+    result.end = RunEnd::MaxIterations;
     if (result.output.empty()) {
         result.output = "[stopped: reached maxIterations]";
     }

@@ -29,14 +29,25 @@ struct AgentCallbacks {
     std::function<void(int iteration)> onStep;  // per loop iteration
 };
 
+// Why a run ended. Branch on this instead of parsing marker strings.
+enum class RunEnd {
+    Answered,       // the model gave its final answer
+    Cancelled,      // the CancelToken fired
+    MaxIterations,  // hit AgentLimits::maxIterations without a final answer
+    MaxTokens,      // the model was cut off by its output token limit
+    Refusal,        // the model declined to answer
+    Filtered,       // the provider's safety filter blocked the output
+};
+
 struct RunResult {
     std::string output;       // final answer, or the last assistant text on early stop
     int iterations = 0;       // loop iterations consumed
-    bool completed = false;   // false if it hit maxIterations or was cancelled
+    bool completed = false;   // true exactly when end == RunEnd::Answered
     int toolCallsExecuted = 0;      // calls that reached Tool::execute
     int toolCallsDenied = 0;        // calls the tool gate refused (or that made it throw)
-    int toolCallsSkipped = 0;       // calls over the per-turn or per-run limit
+    int toolCallsSkipped = 0;       // calls over the per-turn/per-run limit, or after cancel
     int observationsTruncated = 0;  // results cut to maxObservationBytes
+    RunEnd end = RunEnd::Answered;  // why the run ended
 };
 
 // ToolDecision — a tool gate's verdict on one call.

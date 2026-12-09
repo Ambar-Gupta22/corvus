@@ -184,9 +184,8 @@ TEST_CASE("default memory is not shared between agents from one builder") {
     struct Spy : LLMClient {
         std::vector<std::size_t> seen;
         std::string name() const override { return "spy"; }
-        LLMResponse complete(const std::vector<Message>& messages, const std::vector<ToolSpec>&,
-                             const TokenCallback&) override {
-            seen.push_back(messages.size());
+        LLMResponse complete(const LLMRequest& request) override {
+            seen.push_back(request.messages.size());
             LLMResponse r;
             r.text = "ok";
             return r;
@@ -227,10 +226,10 @@ TEST_CASE("repeated build() with a shared registry keeps anti-shadowing") {
 TEST_CASE("MockLLM tool-call ids stay unique across consume and re-enqueue") {
     MockLLM mock;
     mock.callTool("t", "{}");
-    std::string first = mock.complete({}, {}).toolCalls.at(0).id;
+    std::string first = mock.complete({}).toolCalls.at(0).id;
 
     mock.callTool("t", "{}");  // queue is empty again here
-    std::string second = mock.complete({}, {}).toolCalls.at(0).id;
+    std::string second = mock.complete({}).toolCalls.at(0).id;
 
     CHECK(first != second);
 }

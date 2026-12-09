@@ -52,7 +52,7 @@ flowchart TD
     Builder -->|"build()"| Agent
     User -->|"run() / runAsync(token)"| Agent
 
-    Agent -->|"complete(messages, specs, onToken)"| LLM["LLMClient (interface)"]
+    Agent -->|"complete(LLMRequest)"| LLM["LLMClient (interface)"]
     Agent -->|"all() / get(name)"| Registry["ToolRegistry"]
     Agent -->|"append() / context()"| Memory["Memory (interface)"]
     Agent -.->|"onToken / onToolCall / onToolResult / onStep"| Callbacks["AgentCallbacks"]

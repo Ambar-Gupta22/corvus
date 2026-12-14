@@ -1,7 +1,7 @@
 # Exchange commits, typed errors and system prompt — design spec
 
 **Date:** 2026-12-14
-**Status:** Draft, awaiting review
+**Status:** Approved 2026-12-14
 **Scope:** `feat/exchange-commits` — the core changes the agent needs before a model call can fail:
 (1) memory is saved one whole exchange at a time, (2) model-call failures are a typed `LLMError`,
 (3) replies carry token `Usage`, (4) the system prompt is agent configuration.

@@ -1,6 +1,6 @@
 # Memory management design — corvus
 
-**Date:** 2026-07-04 · **Revised:** 2026-10-08 (v2, see §17) · 2026-12-08 (v2.1, provider content transcript rule)
+**Date:** 2026-07-04 · **Revised:** 2026-10-08 (v2, see §17) · 2026-12-08 (v2.1, provider content transcript rule) · 2026-12-14 (v2.2, throwing tools)
 **Status:** Accepted (decision record)
 **Resolves:** open decision #5 in CLAUDE.md (memory trimming) and expands it into a full memory roadmap.
 **Related:** [2026-06-29-jarvis-cpp-design.md](2026-06-29-jarvis-cpp-design.md) (main design), [2026-07-15-cloud-clients-design.md](2026-07-15-cloud-clients-design.md) (error contract, system extraction, prompt caching), [phase-0-explained.md](../history/phase-0-explained.md) §5.
@@ -100,7 +100,7 @@ Rule: **memory only ever receives complete exchanges.**
 
 - **Exchange** = one model call's outcome: the assistant turn (text and/or `toolCalls`) plus every paired tool result — preceded, on the run's first iteration, by the user task.
 - The loop buffers the in-flight exchange locally and commits it with one `memory->appendAll(batch)` call once complete (final answer received, or every tool result in hand).
-- If the model call throws, the run is cancelled mid-request, or a tool escapes the contract, the uncommitted buffer is discarded. A run that fails on its first call leaves memory **exactly as it was** — the caller can retry the same task cleanly.
+- If the model call throws or the run is cancelled during it, the uncommitted buffer is discarded. *(Revised 2026-12-14: a tool that throws no longer discards the exchange; the loop records the exception as that call's error result, so the exchange completes and commits. Full table: [exchange commits](2026-12-14-exchange-commits-design.md) decision 2.)* A run that fails on its first call leaves memory **exactly as it was** — the caller can retry the same task cleanly.
 - Cancel between iterations keeps all previously committed exchanges (each is valid on its own).
 - `Memory::appendAll(const std::vector<Message>&)`: new virtual; default implementation loops `append`. `InMemoryMemory` overrides it under one lock; `SqliteMemory` overrides it as one transaction.
 
@@ -231,7 +231,7 @@ auto f = AgentBuilder().withModel(m)
 
 - **View policies:** pure functions over message vectors — unit-test boundary cases directly: pinned-message survival, in-flight exchange survival at any `k`, atomic tool-exchange units (never orphan a `toolCallId`), **cut-point stability** (prefix unchanged for `slack` appends, then one jump), monotonic cut under store eviction, head+tail truncation marker, clamp + reserve arithmetic (with a fake `contextWindow()`).
 - **Sanitizer:** orphaned results, unanswered `toolCalls`, partial answers — each dropped as a unit and reported.
-- **Atomic commits:** MockLLM (or mock transport) throws on the first call → memory unchanged; throws on iteration 3 → exactly two committed exchanges; a deliberately throwing `Tool` subclass → no orphaned `toolCalls` in memory.
+- **Atomic commits:** MockLLM (or mock transport) throws on the first call → memory unchanged; throws on iteration 3 → exactly two committed exchanges; a deliberately throwing `Tool` subclass → its call gets an error result and the exchange commits complete.
 - **System prompt:** sent first on every request, never present in `memory->context()`, survives `clear()`.
 - **Backstop:** mock returns `ContextOverflow` once → assert truncate → trim → retry and eventual success, store untouched, learned cap pre-trims the next request; persistently → typed `LLMError{ContextOverflow}`, bounded attempts, intact transcript.
 - **SqliteMemory:** session isolation, `appendAll` atomicity (fault injected mid-transaction), schema-version gate (newer version refused), migration from v1 fixture, load-time repair of a corrupted fixture, unknown JSON fields preserved on round-trip. Uses a temp file; no network.
@@ -250,7 +250,8 @@ auto f = AgentBuilder().withModel(m)
 ## 17. Phase checklist and branch mapping
 
 - **Phase 1:**
-  - `feat/anthropic-client` (branch 2): `withSystemPrompt`; atomic exchange commits + `Memory::appendAll` (this is when `complete()` starts throwing); client merges consecutive user-role turns; prompt-cache breakpoints (cloud spec).
+  - `feat/exchange-commits` (branch 1f): `withSystemPrompt`; atomic exchange commits + `Memory::appendAll`; `LLMError`.
+  - `feat/anthropic-client` (branch 2): client merges consecutive user-role turns; prompt-cache breakpoints (cloud spec).
   - `feat/sqlite-memory` (branch 6): `SqliteMemory` per §10.
   - `feat/memory-trim-backstop` (branch 7): view-policy seam + `lastN` with batching (§7–§8.1); sanitizer (§5); request-level backstop with learned cap (§9); `onContextTrim` + `RunResult` counters (§11); `InMemoryMemory` eviction under a policy (§4.2).
 - **Phase 2:** `TokenCounter` seam (estimator default, llama.cpp exact); watermarked `maxTokens` with clamp + output reserve + head/tail truncation; `autoWindow`; `LLMClient::contextWindow()/tokenizer()` capability hooks.
@@ -262,3 +263,4 @@ auto f = AgentBuilder().withModel(m)
 - **v1 (2026-07-04):** composable policies, honest guarantees, trim rules, overflow backstop, phasing.
 - **v2 (2026-10-08):** production-hardening review. Added: system prompt as agent config (§4.1); store vs view separation and bounded RAM under a policy (§4.2); request assembly (§4.3); sanitizer (§5); atomic exchange commits + `appendAll` (§6); structural in-flight pin replacing the 4–6 message floor (§7); batched, cache-friendly trimming (§7, §8); request-level backstop with a learned cap that rethrows the typed error instead of a `RunResult` error (§9, aligned with the cloud error contract); SqliteMemory sessions, schema versioning, JSON rows, load-time repair (§10); observability (§11); head+tail truncation. The `Memory` seam is now "additive only" instead of "unchanged" (one new method with a default).
 - **v2.1 (2026-12-08):** pre-code revision for [message content](2026-12-05-message-content-design.md) (decision 6). `Message` gained `blocks` and `providerContent`; every component that removes or changes history (sanitizer §5.4, view cuts §7, backstop §9, summaries §12) clears `providerContent` on the messages after the edit. SqliteMemory rows carry both fields (§10).
+- **v2.2 (2026-12-14):** pre-code revision for [exchange commits](2026-12-14-exchange-commits-design.md): a throwing `Tool` becomes an error result instead of discarding the exchange (§6, §15), so tools that already ran are not forgotten. The core half of `feat/anthropic-client` moved to `feat/exchange-commits` (§17).

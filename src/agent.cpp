@@ -1,6 +1,7 @@
 #include "corvus/agent.h"
 
 #include <cstddef>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -198,7 +199,7 @@ Agent::Agent(LLMClientPtr llm, ToolRegistryPtr registry, MemoryPtr memory, Strat
             limitsWithIterations(maxIterations)) {}
 
 Agent::Agent(LLMClientPtr llm, ToolRegistryPtr registry, MemoryPtr memory, Strategy strategy,
-             AgentLimits limits, ToolGate gate)
+             AgentLimits limits, ToolGate gate, std::string systemPrompt)
     : state_(std::make_shared<State>()) {
     state_->llm = std::move(llm);
     state_->registry = std::move(registry);
@@ -206,6 +207,7 @@ Agent::Agent(LLMClientPtr llm, ToolRegistryPtr registry, MemoryPtr memory, Strat
     state_->strategy = strategy;
     state_->limits = limits;
     state_->gate = std::move(gate);
+    state_->systemPrompt = std::move(systemPrompt);
 }
 
 RunResult Agent::run(const std::string& task, const AgentCallbacks& callbacks) {
@@ -291,8 +293,18 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
             callbacks.onStep(i + 1);
         }
 
+        // Request = system prompt (agent config, never in memory), then the
+        // stored conversation, then the exchange in progress.
         LLMRequest request;
-        request.messages = state->memory->context();
+        if (!state->systemPrompt.empty()) {
+            Message system;
+            system.role = "system";
+            system.content = state->systemPrompt;
+            request.messages.push_back(std::move(system));
+        }
+        std::vector<Message> stored = state->memory->context();
+        request.messages.insert(request.messages.end(), std::make_move_iterator(stored.begin()),
+                                std::make_move_iterator(stored.end()));
         request.messages.insert(request.messages.end(), pending.begin(), pending.end());
         request.tools = specs;
         request.onToken = callbacks.onToken;

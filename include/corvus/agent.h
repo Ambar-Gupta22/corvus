@@ -101,10 +101,12 @@ public:
     // Prefer AgentBuilder, which validates and fills defaults; these
     // constructors trust their arguments (all non-null, every limit >= 1).
     // The first uses the default AgentLimits apart from maxIterations.
+    // `systemPrompt` (empty = none) is sent first in every request and never
+    // stored in memory.
     Agent(LLMClientPtr llm, ToolRegistryPtr registry, MemoryPtr memory, Strategy strategy,
           int maxIterations);
     Agent(LLMClientPtr llm, ToolRegistryPtr registry, MemoryPtr memory, Strategy strategy,
-          AgentLimits limits, ToolGate gate = nullptr);
+          AgentLimits limits, ToolGate gate = nullptr, std::string systemPrompt = "");
 
     // Blocking convenience. Streams/traces through `callbacks` if provided;
     // callbacks run on the calling thread. Throws std::logic_error if a run is
@@ -143,7 +145,8 @@ private:
         MemoryPtr memory;
         Strategy strategy;
         AgentLimits limits;
-        ToolGate gate;  // empty = allow every call
+        ToolGate gate;             // empty = allow every call
+        std::string systemPrompt;  // empty = no system message
         std::atomic<bool> running{false};
     };
 

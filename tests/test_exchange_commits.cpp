@@ -463,3 +463,109 @@ TEST_CASE("throwing tool: a working tool before it keeps its result too") {
     CHECK(ctx[3].content == "ERROR: boom");
     checkEveryCallPaired(ctx);
 }
+
+// ---- System prompt -------------------------------------------------------------------------
+
+TEST_CASE("system prompt: first message of every request, first request is prompt + task") {
+    auto memory = inMemory();
+    auto count = std::make_shared<int>(0);
+    auto mock = std::make_shared<MockLLM>();
+    mock->callTool("probe", "{}").reply("done");
+    auto agent = AgentBuilder()
+                     .withModel(mock)
+                     .withMemory(memory)
+                     .withTool(counting("probe", count))
+                     .withSystemPrompt("Be brief.")
+                     .build();
+
+    agent.run("go");
+
+    const auto& requests = mock->requests();
+    REQUIRE(requests.size() == 2);
+    for (const auto& request : requests) {
+        REQUIRE_FALSE(request.messages.empty());
+        CHECK(request.messages[0].role == "system");
+        CHECK(request.messages[0].content == "Be brief.");
+    }
+    REQUIRE(requests[0].messages.size() == 2);
+    CHECK(requests[0].messages[1].role == "user");
+    CHECK(requests[0].messages[1].content == "go");
+    CHECK(requests[1].messages.size() == 4);  // prompt, task, call, result
+}
+
+TEST_CASE("system prompt: never stored in memory, still sent after clear()") {
+    auto memory = inMemory();
+    auto mock = std::make_shared<MockLLM>();
+    mock->reply("one").reply("two");
+    auto agent =
+        AgentBuilder().withModel(mock).withMemory(memory).withSystemPrompt("Be brief.").build();
+
+    agent.run("first");
+    for (const auto& m : memory->context()) {
+        CHECK(m.role != "system");
+    }
+    CHECK(memory->context().size() == 2);
+
+    memory->clear();
+    agent.run("second");
+
+    REQUIRE(mock->requests().size() == 2);
+    const auto& second = mock->requests()[1].messages;
+    REQUIRE(second.size() == 2);
+    CHECK(second[0].content == "Be brief.");
+    CHECK(second[1].content == "second");
+}
+
+TEST_CASE("system prompt: none, or an empty one, sends no system message") {
+    auto mock = std::make_shared<MockLLM>();
+    mock->reply("ok");
+    AgentBuilder builder;
+    builder.withModel(mock);
+    SUBCASE("not set") {}
+    SUBCASE("empty") { builder.withSystemPrompt(""); }
+    SUBCASE("set, then cleared") { builder.withSystemPrompt("x").withSystemPrompt(""); }
+    auto agent = builder.build();
+
+    agent.run("go");
+
+    REQUIRE(mock->requests().size() == 1);
+    const auto& messages = mock->requests()[0].messages;
+    REQUIRE(messages.size() == 1);
+    CHECK(messages[0].role == "user");
+}
+
+TEST_CASE("system prompt: a second call replaces the first") {
+    auto mock = std::make_shared<MockLLM>();
+    mock->reply("ok");
+    auto agent = AgentBuilder()
+                     .withModel(mock)
+                     .withSystemPrompt("old")
+                     .withSystemPrompt("new")
+                     .build();
+
+    agent.run("go");
+
+    const auto& messages = mock->requests().at(0).messages;
+    REQUIRE(messages.size() == 2);
+    CHECK(messages[0].content == "new");
+}
+
+TEST_CASE("system prompt: a system message the user put in memory is sent after it") {
+    auto memory = inMemory();
+    Message own;
+    own.role = "system";
+    own.content = "User's own note.";
+    memory->append(own);
+    auto mock = std::make_shared<MockLLM>();
+    mock->reply("ok");
+    auto agent =
+        AgentBuilder().withModel(mock).withMemory(memory).withSystemPrompt("Agent's.").build();
+
+    agent.run("go");
+
+    const auto& messages = mock->requests().at(0).messages;
+    REQUIRE(messages.size() == 3);
+    CHECK(messages[0].content == "Agent's.");
+    CHECK(messages[1].content == "User's own note.");
+    CHECK(messages[2].content == "go");
+}

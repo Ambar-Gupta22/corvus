@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -35,6 +36,14 @@ public:
     }
     AgentBuilder& withStrategy(Strategy strategy) {
         strategy_ = strategy;
+        return *this;
+    }
+    // Instructions sent first in every request, as a role "system" message.
+    // Agent configuration, not conversation: never stored in memory, so
+    // clear() or trimming can't remove it. A second call replaces the first;
+    // an empty string means no system prompt.
+    AgentBuilder& withSystemPrompt(std::string prompt) {
+        systemPrompt_ = std::move(prompt);
         return *this;
     }
     AgentBuilder& withMaxIterations(int n) {
@@ -88,6 +97,7 @@ private:
     Strategy strategy_ = Strategy::ToolCalling;
     AgentLimits limits_;
     ToolGate gate_;
+    std::string systemPrompt_;
 };
 
 }  // namespace corvus

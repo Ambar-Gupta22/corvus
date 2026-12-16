@@ -42,7 +42,7 @@ Agent AgentBuilder::build() {
         registry->registerTool(tool);
     }
 
-    return Agent(llm_, registry, memory, strategy_, limits_, gate_);
+    return Agent(llm_, registry, memory, strategy_, limits_, gate_, systemPrompt_);
 }
 
 }  // namespace corvus

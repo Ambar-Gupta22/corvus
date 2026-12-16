@@ -25,6 +25,7 @@ add_executable(corvus_tests
   test_loop_guards.cpp
   test_message_content.cpp
   test_client_contract.cpp
+  test_exchange_commits.cpp
   test_transport_contract.cpp
   test_version.cpp
 )

@@ -61,6 +61,7 @@ add_library(corvus
   src/agent.cpp
   src/agent_builder.cpp
   src/clients_stub.cpp
+  src/llm_client.cpp
   src/httplib_transport.cpp
 )
 add_library(corvus::corvus ALIAS corvus)

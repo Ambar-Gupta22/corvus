@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,15 @@ enum class StopReason {
     Filtered,   // the provider's safety filter blocked or cut the output
 };
 
+// Token counts for one model call, copied from the provider's reply and
+// converted to these meanings. corvus never counts tokens itself.
+struct Usage {
+    int promptTokens = 0;      // everything sent, cached or not
+    int completionTokens = 0;  // everything the model wrote
+    int cacheReadTokens = 0;   // part of promptTokens, read from the provider's cache
+    int cacheWriteTokens = 0;  // part of promptTokens, written to the cache
+};
+
 // One model turn. If toolCalls is empty, `text` is the final answer.
 // When stopReason is not Complete the loop runs none of the tool calls and
 // ends the run (RunResult::end says why).
@@ -30,6 +40,39 @@ struct LLMResponse {
     // client has nothing to round-trip.
     ProviderContent providerContent;
     StopReason stopReason = StopReason::Complete;
+    Usage usage;  // all zero if the provider sent none
+};
+
+// A failed model call. LLMClient::complete reports every failure by throwing
+// this. what() and the other fields never contain the API key or the request
+// body. The loop handles only Cancelled (the run ends with RunEnd::Cancelled);
+// every other kind reaches the caller of run() or future.get().
+class LLMError : public std::runtime_error {
+public:
+    enum class Kind {
+        Auth,             // bad, missing or unauthorised key
+        RateLimit,        // too many requests right now; waiting helps
+        Quota,            // out of credit or over a spend limit; waiting doesn't help
+        Network,          // no usable response: DNS, TLS, timeout, dropped connection
+        Server,           // the provider failed or is overloaded
+        ContextOverflow,  // the conversation is too long for the model
+        InvalidRequest,   // the provider rejected the request; a bug or bad input
+        Cancelled,        // the CancelToken fired during the call
+    };
+
+    LLMError(Kind kind, int httpStatus, const std::string& message,
+             std::string providerCode = "", std::string requestId = "");
+
+    Kind kind() const noexcept;
+    int httpStatus() const noexcept;                   // 0 when there was no HTTP response
+    const std::string& providerCode() const noexcept;  // provider's own name, e.g. "overloaded_error"
+    const std::string& requestId() const noexcept;     // provider's id for this request, for support
+
+private:
+    Kind kind_;
+    int httpStatus_;
+    std::string providerCode_;
+    std::string requestId_;
 };
 
 // Tool description handed to the model so it knows what it may call.
@@ -69,6 +112,8 @@ public:
     // portable fields when `providerContent.format` is this client's own id;
     // otherwise render `content` or, if non-empty, `blocks` (re-check image
     // blocks and apply the provider's size limits).
+    // Failures: throw LLMError (Cancelled if request.cancel fired), with no API
+    // key or request body in any field. Fill `usage` from the provider's counts.
     virtual LLMResponse complete(const LLMRequest& request) = 0;
 };
 

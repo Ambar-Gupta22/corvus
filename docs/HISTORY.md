@@ -403,7 +403,8 @@ after a cancel. They change public headers, so they land while `MockLLM` is the 
 
 ## Era 15 — Exchange commits (December 14–16, 2026)
 
-**Commit:** *(added after merge)*. ([spec](specs/2026-12-14-exchange-commits-design.md))
+**Commit:** `3bb5b7c` ([PR #13](https://github.com/Ambar-Gupta22/corvus/pull/13)).
+([spec](specs/2026-12-14-exchange-commits-design.md))
 
 **Goal.** The first real client can fail: the network drops, a key is wrong, a limit is hit. The
 loop saved each message as soon as it existed, which was safe only because `MockLLM` never fails.

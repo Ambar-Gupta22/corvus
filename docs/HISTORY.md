@@ -401,6 +401,48 @@ after a cancel. They change public headers, so they land while `MockLLM` is the 
 
 ---
 
+## Era 15 — Exchange commits (December 14–16, 2026)
+
+**Commit:** *(added after merge)*. ([spec](specs/2026-12-14-exchange-commits-design.md))
+
+**Goal.** The first real client can fail: the network drops, a key is wrong, a limit is hit. The
+loop saved each message as soon as it existed, which was safe only because `MockLLM` never fails.
+A failed first call left an unanswered question (a retry stored it twice), and a hand-written tool
+that threw left a tool call with no result, which providers reject on every later request. This
+branch was split out of `feat/anthropic-client` so loop behaviour and wire format are reviewed
+separately.
+
+**Key decisions and why**
+- **Whole exchanges, one commit.** The loop collects the task (first exchange only), the model's
+  reply and every tool result in a local `pending` list and commits it with one new
+  `Memory::appendAll`. Leaving the function any other way drops the list, so no cleanup code is
+  needed. `InMemoryMemory` overrides `appendAll` under one lock, copying first, so neither another
+  thread nor an out-of-memory error can expose half a batch. The default implementation loops
+  `append`, so existing `Memory` subclasses keep compiling.
+- **Cancel during tools still commits.** Those tools may have acted on the world (sent an email);
+  a model that forgot that could do it again.
+- **Typed `LLMError`** (`Auth`, `RateLimit`, `Quota`, `Network`, `Server`, `ContextOverflow`,
+  `InvalidRequest`, `Cancelled`, plus HTTP status, provider code and request id). `Quota` is
+  separate from `RateLimit` because some providers send both as 429 and only one is worth
+  retrying. The loop turns `Cancelled` into `RunEnd::Cancelled`; every other kind reaches the
+  caller.
+- **`Usage` on `LLMResponse`:** the provider's own token counts, including cache reads and writes.
+  corvus never counts tokens; nothing reads it until `feat/usage-cost`.
+- **`withSystemPrompt`:** agent configuration, sent first in every request and never stored in
+  memory, so `clear()` and trimming can't remove it.
+- **`MockLLM::fail` and `requests()`**, so tests can fail any chosen call and see what was sent.
+
+**Behaviour changes**
+- A task with no reply is no longer stored (three checks in `test_client_contract.cpp` changed
+  from 1 to 0). An app that shows chat history from `Memory` must keep an unanswered question
+  itself.
+- A `Tool` subclass that throws no longer ends the run: the loop gives the model
+  `ERROR: <what()>`, as `makeTool` already did for lambdas.
+
+30 new tests (132 cases total).
+
+---
+
 ## What's next
 
 The remaining Phase 1 branches (Anthropic and OpenAI clients, retries, per-tool timeout, SQLite

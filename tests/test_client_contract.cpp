@@ -123,7 +123,7 @@ TEST_CASE("stop: max_tokens with a tool call runs no tool and stores no turn") {
     CHECK(res.end == RunEnd::MaxTokens);
     CHECK(res.output == "[stopped: max_tokens]");
     CHECK(steps == 1);                       // the model was not called again
-    CHECK(memory->context().size() == 1);    // only the user task
+    CHECK(memory->context().empty());        // nothing: the task is stored only with a reply
 }
 
 TEST_CASE("stop: refusal and filtered with no content store nothing and say why") {
@@ -147,7 +147,7 @@ TEST_CASE("stop: refusal and filtered with no content store nothing and say why"
     CHECK_FALSE(res.completed);
     CHECK(res.end == expectedEnd);
     CHECK(res.output == marker);
-    CHECK(memory->context().size() == 1);
+    CHECK(memory->context().empty());  // not even the task: it is stored only with a reply
 }
 
 TEST_CASE("stop: a turn with only provider content is still stored") {
@@ -203,7 +203,7 @@ TEST_CASE("cancel during the model call: the response is dropped and no tool run
     CHECK(res.end == RunEnd::Cancelled);
     CHECK(res.output == "[cancelled]");
     CHECK(res.iterations == 1);
-    CHECK(memory->context().size() == 1);  // the late response was not stored
+    CHECK(memory->context().empty());  // the late response was dropped, and the task with it
 }
 
 TEST_CASE("cancel during a tool: later calls in the turn are skipped but still paired") {

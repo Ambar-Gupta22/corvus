@@ -92,6 +92,10 @@ struct AgentLimits {
 //  - Lifetime-safe async: the future returned by runAsync() keeps the agent's
 //    state alive on its own, so the Agent object may be moved or destroyed
 //    while the run is in flight.
+//  - Memory receives whole exchanges only: the task (first exchange), the
+//    model's reply and every tool result, in one Memory::appendAll. The task
+//    is stored only together with a reply. An exchange that fails is not
+//    stored at all, so memory never holds a tool call without its result.
 class Agent {
 public:
     // Prefer AgentBuilder, which validates and fills defaults; these
@@ -104,7 +108,11 @@ public:
 
     // Blocking convenience. Streams/traces through `callbacks` if provided;
     // callbacks run on the calling thread. Throws std::logic_error if a run is
-    // already in flight; exceptions from the LLMClient propagate.
+    // already in flight. A failed model call throws LLMError (any kind except
+    // Cancelled, which ends the run with RunEnd::Cancelled); other exceptions
+    // from the client or a callback propagate unchanged. Either way the failed
+    // exchange is not stored, and the same task can be run again. runAsync
+    // reports the same exceptions at future.get().
     RunResult run(const std::string& task, const AgentCallbacks& callbacks = {});
 
     // Non-blocking: returns immediately with a future. Pass a CancelToken to

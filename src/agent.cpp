@@ -243,7 +243,16 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
         specs.push_back(std::move(spec));
     }
 
-    state->memory->append(task);
+    // The exchange in progress: the task (first exchange only), the model's
+    // reply and every tool result. It reaches memory in one appendAll once
+    // complete; every other way out of this function drops it, so memory
+    // never holds half an exchange (e.g. a tool call without its result).
+    std::vector<Message> pending;
+    pending.push_back(std::move(task));
+    auto commit = [&state, &pending] {
+        state->memory->appendAll(pending);
+        pending.clear();
+    };
 
     // Strategy currently routes through the native tool-calling loop. ReAct /
     // PlanAndExecute specialize this in later phases (builder rejects them
@@ -271,10 +280,22 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
 
         LLMRequest request;
         request.messages = state->memory->context();
+        request.messages.insert(request.messages.end(), pending.begin(), pending.end());
         request.tools = specs;
         request.onToken = callbacks.onToken;
         request.cancel = token;  // lets the client abort the request mid-stream
-        LLMResponse response = state->llm->complete(request);
+        LLMResponse response;
+        try {
+            response = state->llm->complete(request);
+        } catch (const LLMError& e) {
+            // A cancelled call is a normal way to end; every other failure
+            // (and any non-LLMError exception) reaches the caller, with this
+            // exchange dropped so the same task can simply be run again.
+            if (e.kind() == LLMError::Kind::Cancelled) {
+                return endCancelled(i + 1);
+            }
+            throw;
+        }
 
         // Cancel means "stop acting": a response that arrives after it is
         // dropped (not stored, none of its tools run).
@@ -294,7 +315,8 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
                 partialMsg.role = "assistant";
                 partialMsg.content = response.text;
                 partialMsg.providerContent = response.providerContent;
-                state->memory->append(partialMsg);
+                pending.push_back(std::move(partialMsg));
+                commit();
             }
             if (!response.text.empty()) {
                 result.output = response.text;
@@ -311,7 +333,8 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
             finalMsg.role = "assistant";
             finalMsg.content = response.text;
             finalMsg.providerContent = response.providerContent;
-            state->memory->append(finalMsg);
+            pending.push_back(std::move(finalMsg));
+            commit();
             result.output = response.text;
             result.completed = true;
             result.end = RunEnd::Answered;
@@ -328,7 +351,7 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
         // Kept verbatim so the client can send the turn back exactly as
         // received (e.g. Claude's signed thinking blocks).
         assistantMsg.providerContent = response.providerContent;
-        state->memory->append(assistantMsg);
+        pending.push_back(std::move(assistantMsg));
         if (!response.text.empty()) {
             result.output = response.text;  // best answer so far, if we stop early
         }
@@ -394,8 +417,13 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
             toolMsg.content = observation;
             toolMsg.name = call.name;
             toolMsg.toolCallId = call.id;  // pairs this result with the request
-            state->memory->append(toolMsg);
+            pending.push_back(std::move(toolMsg));
         }
+
+        // Every call now has its result. Committed even when cancelled: these
+        // tools may have acted on the world, and a model that forgot that
+        // could repeat them.
+        commit();
 
         // Cancelled during this turn's tools: end now rather than asking the
         // model again.

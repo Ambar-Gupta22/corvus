@@ -54,7 +54,7 @@ flowchart TD
 
     Agent -->|"complete(LLMRequest)"| LLM["LLMClient (interface)"]
     Agent -->|"all() / get(name)"| Registry["ToolRegistry"]
-    Agent -->|"append() / context()"| Memory["Memory (interface)"]
+    Agent -->|"appendAll() / context()"| Memory["Memory (interface)"]
     Agent -.->|"onToken / onToolCall / onToolResult / onStep"| Callbacks["AgentCallbacks"]
 
     LLM --- Mock["MockLLM (tests)"]
@@ -151,11 +151,12 @@ For the exact file and line of each pattern, see
 
 | Invariant | Why it matters | Enforced by |
 |---|---|---|
-| **Tools never throw.** Failure is a `ToolResult` with a status. | An exception escaping a tool would unwind the whole agent loop mid-conversation. The typed status lets the loop decide retry-vs-give-up; the model sees `"ERROR: …"` text. | `FunctionTool::execute` try/catch (for `makeTool` and `typedTool` tools); convention for hand-written `Tool` subclasses; tests in `test_schema.cpp` |
+| **Tools never throw.** Failure is a `ToolResult` with a status. | The typed status lets the loop decide retry-vs-give-up; the model sees `"ERROR: …"` text. | `FunctionTool::execute` try/catch (for `makeTool` and `typedTool` tools); for hand-written `Tool` subclasses the loop's `runTool` catches as a safety net, giving the same result; tests in `test_schema.cpp` and `test_exchange_commits.cpp` |
 | **Blocking tools honor `ToolContext`.** | C++ can't kill a thread. A tool that ignores cancel/deadline can only be abandoned, never stopped. | Convention (documented in `tool.h`); the watchdog arrives with the per-tool-timeout PR |
 | **One run at a time per `Agent`.** | Two concurrent runs would interleave messages in the shared memory, producing a transcript no provider accepts. | `RunningGuard` throws `std::logic_error`; test "overlapping runs on one agent throw logic_error" |
 | **The future owns the run state.** | Destroying or moving an `Agent` mid-`runAsync` must not crash. | `runAsync` captures `shared_ptr<State>` by value; test "destroying the Agent mid-run is safe" |
-| **The transcript round-trips provider wire formats.** | Anthropic/OpenAI reject a tool result whose request isn't in the history. | Loop always appends the assistant turn *with* `toolCalls`, and each tool turn carries `toolCallId`; two tests pin this |
+| **The transcript round-trips provider wire formats.** | Anthropic/OpenAI reject a tool result whose request isn't in the history. | Loop always records the assistant turn *with* `toolCalls`, and each tool turn carries `toolCallId`; two tests pin this |
+| **Memory only receives whole exchanges.** | A failed call or a throwing tool must never leave an unanswered task or a tool call without its result: providers reject every later request, and a saved conversation would stay broken. | The loop buffers each exchange and commits it with one `Memory::appendAll`; `test_exchange_commits.cpp` checks every exit path |
 | **No silent tool shadowing.** | A malicious or misconfigured tool registered under a trusted tool's name would hijack its calls. | `registerTool` throws on duplicates unless `OverwritePolicy::Replace` |
 | **`HttpTransport::post` never throws.** | Retry logic branches on values (`status`, `error`), not on exception types. | Response body capped at 64 MB (no `bad_alloc`); all failures mapped to `status == 0` + `error` |
 | **Tests are offline and deterministic.** | CI must run anywhere, free, reproducibly. | Only mocks in the test path; real-transport tests fail *before* connecting |
@@ -198,7 +199,7 @@ Every future phase extends an existing seam instead of reshaping the core:
 |---|---|---|
 | 1 — cloud backends | `AnthropicClient`, `OpenAIClient`, retries, usage/cost | `LLMClient` (implementations) on top of `HttpTransport` |
 | 1 | Per-tool timeout | `ToolContext::deadline` (already in the type, unset today) + a loop watchdog |
-| 1 | Atomic exchange commits (`Memory::appendAll`), `withSystemPrompt` | `Memory` (one additive method), `AgentBuilder` |
+| 1 | ✅ Atomic exchange commits (`Memory::appendAll`), `withSystemPrompt`, `LLMError`, `Usage` (`feat/exchange-commits`) | `Memory` (one additive method), `AgentBuilder`, `LLMClient` contract |
 | 1 | `SqliteMemory` (sessions, versioned schema), `lastN` view policy, sanitizer, overflow backstop, `onContextTrim` | `Memory` + a view policy applied by the loop; `AgentCallbacks` |
 | 1 | Calculator, guarded HttpRequest, `ToolGuard`, arg validation | `Tool` / `ToolRegistry` |
 | 2 — local-first | Ollama, llama.cpp + GBNF, token-budget memory, jailed file tools | `LLMClient`, `Memory`, `Tool` |

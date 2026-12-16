@@ -1,6 +1,7 @@
 #include "corvus/agent.h"
 
 #include <cstddef>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -95,6 +96,19 @@ ToolDecision decide(const ToolGate& gate, const ToolCall& call, const CancelToke
     }
 }
 
+// Tools must not throw; makeTool guarantees it, a hand-written Tool may not.
+// Same results as makeTool, so the exchange still completes and every call
+// keeps its paired result.
+ToolResult runTool(Tool& tool, const std::string& args, const ToolContext& ctx) {
+    try {
+        return tool.execute(args, ctx);
+    } catch (const std::exception& e) {
+        return ToolResult::fatal(e.what());
+    } catch (...) {
+        return ToolResult::fatal("unknown exception in tool");
+    }
+}
+
 AgentLimits limitsWithIterations(int maxIterations) {
     AgentLimits limits;
     limits.maxIterations = maxIterations;
@@ -185,7 +199,7 @@ Agent::Agent(LLMClientPtr llm, ToolRegistryPtr registry, MemoryPtr memory, Strat
             limitsWithIterations(maxIterations)) {}
 
 Agent::Agent(LLMClientPtr llm, ToolRegistryPtr registry, MemoryPtr memory, Strategy strategy,
-             AgentLimits limits, ToolGate gate)
+             AgentLimits limits, ToolGate gate, std::string systemPrompt)
     : state_(std::make_shared<State>()) {
     state_->llm = std::move(llm);
     state_->registry = std::move(registry);
@@ -193,6 +207,7 @@ Agent::Agent(LLMClientPtr llm, ToolRegistryPtr registry, MemoryPtr memory, Strat
     state_->strategy = strategy;
     state_->limits = limits;
     state_->gate = std::move(gate);
+    state_->systemPrompt = std::move(systemPrompt);
 }
 
 RunResult Agent::run(const std::string& task, const AgentCallbacks& callbacks) {
@@ -243,7 +258,16 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
         specs.push_back(std::move(spec));
     }
 
-    state->memory->append(task);
+    // The exchange in progress: the task (first exchange only), the model's
+    // reply and every tool result. It reaches memory in one appendAll once
+    // complete; every other way out of this function drops it, so memory
+    // never holds half an exchange (e.g. a tool call without its result).
+    std::vector<Message> pending;
+    pending.push_back(std::move(task));
+    auto commit = [&state, &pending] {
+        state->memory->appendAll(pending);
+        pending.clear();
+    };
 
     // Strategy currently routes through the native tool-calling loop. ReAct /
     // PlanAndExecute specialize this in later phases (builder rejects them
@@ -269,12 +293,34 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
             callbacks.onStep(i + 1);
         }
 
+        // Request = system prompt (agent config, never in memory), then the
+        // stored conversation, then the exchange in progress.
         LLMRequest request;
-        request.messages = state->memory->context();
+        if (!state->systemPrompt.empty()) {
+            Message system;
+            system.role = "system";
+            system.content = state->systemPrompt;
+            request.messages.push_back(std::move(system));
+        }
+        std::vector<Message> stored = state->memory->context();
+        request.messages.insert(request.messages.end(), std::make_move_iterator(stored.begin()),
+                                std::make_move_iterator(stored.end()));
+        request.messages.insert(request.messages.end(), pending.begin(), pending.end());
         request.tools = specs;
         request.onToken = callbacks.onToken;
         request.cancel = token;  // lets the client abort the request mid-stream
-        LLMResponse response = state->llm->complete(request);
+        LLMResponse response;
+        try {
+            response = state->llm->complete(request);
+        } catch (const LLMError& e) {
+            // A cancelled call is a normal way to end; every other failure
+            // (and any non-LLMError exception) reaches the caller, with this
+            // exchange dropped so the same task can simply be run again.
+            if (e.kind() == LLMError::Kind::Cancelled) {
+                return endCancelled(i + 1);
+            }
+            throw;
+        }
 
         // Cancel means "stop acting": a response that arrives after it is
         // dropped (not stored, none of its tools run).
@@ -294,7 +340,8 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
                 partialMsg.role = "assistant";
                 partialMsg.content = response.text;
                 partialMsg.providerContent = response.providerContent;
-                state->memory->append(partialMsg);
+                pending.push_back(std::move(partialMsg));
+                commit();
             }
             if (!response.text.empty()) {
                 result.output = response.text;
@@ -311,7 +358,8 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
             finalMsg.role = "assistant";
             finalMsg.content = response.text;
             finalMsg.providerContent = response.providerContent;
-            state->memory->append(finalMsg);
+            pending.push_back(std::move(finalMsg));
+            commit();
             result.output = response.text;
             result.completed = true;
             result.end = RunEnd::Answered;
@@ -328,7 +376,7 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
         // Kept verbatim so the client can send the turn back exactly as
         // received (e.g. Claude's signed thinking blocks).
         assistantMsg.providerContent = response.providerContent;
-        state->memory->append(assistantMsg);
+        pending.push_back(std::move(assistantMsg));
         if (!response.text.empty()) {
             result.output = response.text;  // best answer so far, if we stop early
         }
@@ -375,7 +423,7 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
                         ctx.cancel = token;
                         // ctx.deadline stays unset for now; the per-tool
                         // timeout watchdog stamps it in Phase 1.
-                        toolResult = tool->execute(call.arguments, ctx);  // never throws
+                        toolResult = runTool(*tool, call.arguments, ctx);
                         ++result.toolCallsExecuted;
                     }
                 }
@@ -394,8 +442,13 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
             toolMsg.content = observation;
             toolMsg.name = call.name;
             toolMsg.toolCallId = call.id;  // pairs this result with the request
-            state->memory->append(toolMsg);
+            pending.push_back(std::move(toolMsg));
         }
+
+        // Every call now has its result. Committed even when cancelled: these
+        // tools may have acted on the world, and a model that forgot that
+        // could repeat them.
+        commit();
 
         // Cancelled during this turn's tools: end now rather than asking the
         // model again.

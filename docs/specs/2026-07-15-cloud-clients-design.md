@@ -1,6 +1,6 @@
 # Cloud client subsystem — design spec
 
-**Date:** 2026-07-15 · **Revised:** 2026-10-08 (aligned with memory design v2 — system prompt via builder, atomic exchange commits, consecutive-turn merging, prompt caching, cache-aware usage) · 2026-12-08 (message content: blocks + provider content) · 2026-12-09 (client contract: `LLMRequest`, `StopReason`, OpenAI on the Responses API, generic OpenAI-compatible client; see Revision log)
+**Date:** 2026-07-15 · **Revised:** 2026-10-08 (aligned with memory design v2 — system prompt via builder, atomic exchange commits, consecutive-turn merging, prompt caching, cache-aware usage) · 2026-12-08 (message content: blocks + provider content) · 2026-12-09 (client contract: `LLMRequest`, `StopReason`, OpenAI on the Responses API, generic OpenAI-compatible client) · 2026-12-14 (`feat/exchange-commits` split out, `LLMError` additions; see Revision log)
 **Scope:** Phase 1 branches 1–4 + 11 — `feat/http-transport`, `feat/anthropic-client`, `feat/openai-client`, `feat/retries-backoff`, `feat/usage-cost` — plus `feat/openai-compatible-client` (added 2026-12-09).
 **Out of scope (separate specs):** per-tool timeout, SqliteMemory, memory trim/backstop, arg validation, Calculator, ToolGuard/HttpRequest.
 
@@ -79,6 +79,8 @@ Rules:
 
 ## Error and usage contract
 
+*Revised 2026-12-14: [exchange commits](2026-12-14-exchange-commits-design.md) is now the source of truth for `LLMError`, `Usage` and the loop changes below. It adds `Kind::Quota`, `providerCode()` and `requestId()`.*
+
 ```cpp
 // include/corvus/llm_client.h additions
 class LLMError : public std::runtime_error {
@@ -86,15 +88,19 @@ public:
     enum class Kind {
         Auth,             // 401/403 — bad or missing key; never retried
         RateLimit,        // 429 — retried with backoff first
+        Quota,            // out of credit / spend limit reached; never retried
         Network,          // no HTTP exchange (DNS, TLS, refused, timeout)
         Server,           // 5xx / 529 overloaded — retried first
         ContextOverflow,  // prompt too long; memory backstop branches on this
         InvalidRequest,   // other 4xx — bug or bad input; never retried
         Cancelled         // CancelToken fired mid-request
     };
-    LLMError(Kind kind, int httpStatus, const std::string& message);
+    LLMError(Kind kind, int httpStatus, const std::string& message,
+             std::string providerCode = "", std::string requestId = "");
     Kind kind() const noexcept;
     int httpStatus() const noexcept;   // 0 when no HTTP exchange happened
+    const std::string& providerCode() const noexcept;
+    const std::string& requestId() const noexcept;
 };
 
 struct Usage {
@@ -113,7 +119,7 @@ struct LLMResponse {
 };
 ```
 
-Provider mapping (inside each client): 401/403 → `Auth`; 429 → `RateLimit`; 5xx and Anthropic 529 → `Server`; transport `status == 0` → `Network`. **ContextOverflow detection:** Anthropic — 400 whose message contains "prompt is too long"; OpenAI — 400 with `code == "context_length_exceeded"`. Any other 4xx → `InvalidRequest`.
+Provider mapping (inside each client): 401/403 → `Auth`; 402, and a 429 whose error code says the balance or spend limit is exhausted → `Quota`; other 429 → `RateLimit`; 5xx and Anthropic 529 → `Server`; transport `status == 0` → `Network`. **ContextOverflow detection:** Anthropic — 400 whose message contains "prompt is too long"; OpenAI — 400 with `code == "context_length_exceeded"`. Any other 4xx → `InvalidRequest`.
 
 Usage normalization: Anthropic reports `input_tokens` *excluding* cache tokens plus `cache_creation_input_tokens` / `cache_read_input_tokens` — the client sums all three into `promptTokens` and fills the cache fields. OpenAI's `prompt_tokens` (Chat Completions) / `input_tokens` (Responses) already include cached tokens; `prompt_tokens_details.cached_tokens` / `input_tokens_details.cached_tokens` → `cacheReadTokens`.
 
@@ -203,7 +209,7 @@ Empty `key` falls back to `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`; a missing key 
 Wraps each `transport->post()` in both clients:
 
 - **Retries:** `RateLimit` (429), `Server` (5xx/529), `Network` (status 0).
-- **Never retries:** `Auth`, `InvalidRequest`, `ContextOverflow`, `Cancelled` — retrying cannot help.
+- **Never retries:** `Auth`, `Quota`, `InvalidRequest`, `ContextOverflow`, `Cancelled` — retrying cannot help.
 - **Backoff:** exponential with full jitter — `delay = rand(0, min(cap, base × 2^attempt))`, base 1 s, cap 30 s. A provider `Retry-After` header (429/529) is honored instead, capped at 60 s.
 - **Cancel-aware waiting:** backoff sleeps in ~100 ms slices checking the `CancelToken`; cancellation during backoff throws `Cancelled` promptly.
 - **Streaming rule:** retry only while zero bytes have reached `onToken`. After visible output, a mid-stream failure is a `Network` error with no retry — replaying would duplicate tokens.
@@ -225,7 +231,7 @@ All default-suite tests are offline and deterministic (repo rule). New files:
 - **`tests/test_retry_policy.cpp`** — sleep and RNG injected via `std::function` hooks so tests run instantly: retries on 429/5xx/network, honors `Retry-After`, never retries the non-retryable kinds, cancel during backoff exits promptly, zero-bytes-streamed rule, gives up after `maxRetries` rethrowing the last error.
 - **`tests/test_agent.cpp`** (extended) — end-to-end: real `AnthropicClient` + `MockHttpTransport` under the real `Agent` loop completes a multi-tool task offline; `RunResult.usage` summed across turns; `costUSD` math with `withPricing` and `withCachePricing`; mid-run cancel yields `completed == false`; atomic commits (throw on the first call → memory unchanged; throw on a later call → only complete exchanges stored; a throwing `Tool` subclass leaves no orphaned `toolCalls`); `withSystemPrompt` is sent first on every request and never appears in `memory->context()`.
 
-**Known gap (accepted):** `HttplibTransport` itself (~100 lines) has no default-suite test — it is the one unmockable piece. It is exercised by `examples/real_quickstart.cpp`, a new example that runs only when `ANTHROPIC_API_KEY` is set and is never wired into CTest.
+~~**Known gap (accepted):** `HttplibTransport` itself has no default-suite test.~~ *Revised 2026-12-14:* `feat/anthropic-client` adds tests that run the real transport against a small misbehaving `httplib::Server`, started by the test on `127.0.0.1` and a free port. Cases: nothing listening, reply slower than the timeout, connection dropped mid-reply, cancel mid-stream, total deadline, streamed-bytes cap. Traffic never leaves the machine, so the suite stays offline. Still not covered: DNS failures (depend on the machine's network) and TLS certificate errors (need OpenSSL; possible later in CI). `examples/real_quickstart.cpp` runs only when `ANTHROPIC_API_KEY` is set and is never wired into CTest.
 
 CI: existing 3-OS matrix + sanitizers unchanged; FetchContent pins exact release tags.
 
@@ -234,7 +240,8 @@ CI: existing 3-OS matrix + sanitizers unchanged; FetchContent pins exact release
 | PR | Branch | Contents |
 |----|--------|----------|
 | 1 | `feat/http-transport` | transport header + `HttplibTransport` + `MockHttpTransport` + deps |
-| 2 | `feat/anthropic-client` | `LLMError`/`Usage` additions, `SseParser`, `AnthropicClient` (incl. turn merging + prompt caching), factory, loop Cancelled handling, atomic exchange commits (`Memory::appendAll`), `withSystemPrompt` |
+| 1f | `feat/exchange-commits` | `LLMError`/`Usage`, loop Cancelled handling, atomic exchange commits (`Memory::appendAll`), `withSystemPrompt` — [spec](2026-12-14-exchange-commits-design.md) |
+| 2 | `feat/anthropic-client` | `SseParser`, `AnthropicClient` (incl. turn merging + prompt caching), factory, `ClientOptions` |
 | 3 | `feat/openai-client` | `OpenAIClient` on the Responses API + factory (parallel with 4 after 2 merges the error types) |
 | 3b | `feat/openai-compatible-client` | `OpenAICompatibleClient` (Chat Completions, any base URL) + factory; tool-call id mapping |
 | 4 | `feat/retries-backoff` | `RetryPolicy` wired into both clients |
@@ -247,3 +254,4 @@ Each PR: green 3-OS CI, tests included, squash-merged. Milestone when all merged
 - **2026-10-08:** aligned with memory design v2 (system prompt via builder, atomic exchange commits, consecutive-turn merging, prompt caching, cache-aware usage).
 - **2026-12-08:** pre-code revision for [message content](2026-12-05-message-content-design.md): "`Message` … no type changes" replaced by the provider-content and image handoff (Clients → Shared internals).
 - **2026-12-09:** pre-code revision for the [client contract](2026-12-08-client-contract-design.md): `complete(const LLMRequest&)` carries the cancel token (decision 2 no longer "signature unchanged"); `stopReason` added instead of omitted; OpenAI client moved from Chat Completions to the Responses API (decision 4 reversed, with reasons); new `OpenAICompatibleClient` section, factory and delivery row; tool-call id rule; Anthropic `max_tokens` default to be raised.
+- **2026-12-14:** pre-code revision for [exchange commits](2026-12-14-exchange-commits-design.md): the core half of PR 2 moved to its own branch; `LLMError` gained `Quota` (never retried), `providerCode` and `requestId`. The untested-transport gap is closed by localhost tests in `feat/anthropic-client`.

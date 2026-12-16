@@ -23,8 +23,10 @@ add_executable(corvus_tests
   test_registry.cpp
   test_agent.cpp
   test_loop_guards.cpp
+  test_memory.cpp
   test_message_content.cpp
   test_client_contract.cpp
+  test_exchange_commits.cpp
   test_transport_contract.cpp
   test_version.cpp
 )

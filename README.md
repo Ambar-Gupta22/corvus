@@ -83,6 +83,25 @@ auto agent = AgentBuilder()
 > [!NOTE]
 > Today `anthropic()`, `openai()` and `ollama()` throw a clear "lands in Phase 1" error. The API is fixed now, so your code doesn't change when the backends arrive.
 
+**Give it instructions, and handle failures.** The system prompt is agent configuration: it is sent first in every request and never stored in the conversation, so clearing memory can't remove it. A failed model call throws a typed `LLMError`, and nothing from the failed exchange is kept, so you can simply run the same task again:
+
+```cpp
+auto agent = AgentBuilder()
+    .withModel(model)
+    .withSystemPrompt("You are a careful math tutor. Use the calculator for arithmetic.")
+    .withTool(calculator)
+    .build();
+
+try {
+    RunResult result = agent.run("What is 2 + 2?");
+} catch (const LLMError& e) {
+    if (e.kind() == LLMError::Kind::Auth) std::cerr << "Check your API key\n";
+    else std::cerr << e.what() << " (request " << e.requestId() << ")\n";
+}
+```
+
+`MockLLM` never fails on its own; script a failure with `model->fail(LLMError(...))` to test this path. The real clients that throw `LLMError` arrive with the Phase 1 backends.
+
 ## Why corvus
 
 C++ has no LangChain, and the workarounds all cost you something:
@@ -279,6 +298,7 @@ sequenceDiagram
 ### Guarantees the design is built on
 
 - **Conversation history matches real provider formats.** Each tool result is paired with the call that requested it, so the history can be sent to Anthropic or OpenAI as is.
+- **History is never half-written.** Memory receives each exchange (the model's reply and every tool result) in one commit. A failed model call or a tool that throws can't leave a tool call without its result.
 - **One run at a time per agent, enforced.** Overlapping runs throw instead of corrupting history. Build a second agent for concurrent work.
 - **Two builds, two agents.** Every `build()` gets its own memory and registry unless you share them on purpose.
 - **Public headers are a contract.** Standard library types only. Third-party libraries are linked privately and never leak into your build.
@@ -330,6 +350,7 @@ Framework first. Each phase goes spec → plan → build, and lands as reviewed,
   - [x] Typed tools: `typedTool<T>` + `Args` ([#5](https://github.com/Ambar-Gupta22/corvus/pull/5))
   - [x] Transport + supply-chain hardening, SHA-256 dependency pins, [SECURITY.md](SECURITY.md) ([#7](https://github.com/Ambar-Gupta22/corvus/pull/7))
   - [x] Loop guards: tool-call caps, observation cap, pre-execution tool gate ([#10](https://github.com/Ambar-Gupta22/corvus/pull/10))
+  - [x] Exchange commits: whole exchanges written to memory at once, typed `LLMError`, token `Usage`, `withSystemPrompt`
   - [ ] `AnthropicClient`: native tool-calling, SSE streaming, prompt caching, typed errors ← *next*
   - [ ] `OpenAIClient` (Chat Completions; also covers Ollama, vLLM, and OpenRouter via `baseUrl`)
   - [ ] Retries + backoff · per-tool timeout · SqliteMemory · memory trimming · usage/cost · Calculator + guarded HttpRequest tools

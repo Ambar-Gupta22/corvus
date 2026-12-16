@@ -310,7 +310,7 @@ registry keeps anti-shadowing".
 
 ## Part 3 — Recall (memory)
 
-### `include/corvus/memory.h` + `src/memory.cpp` · 53 + 50 lines · since Phase 0, `appendAll` since `feat/exchange-commits`
+### `include/corvus/memory.h` + `src/memory.cpp` · 53 + 51 lines · since Phase 0, `appendAll` since `feat/exchange-commits`
 
 **Role.** The conversation history. LLMs are **stateless**: each call must resend the whole
 conversation, and `Memory` is what holds it between calls.
@@ -321,8 +321,8 @@ conversation, and `Memory` is what holds it between calls.
 |---|---|---|
 | [`Memory`](../include/corvus/memory.h#L15) | Interface: `append`, `context`, `clear`, `appendAll`. | A seam: persistent (`SqliteMemory`), bounded (`lastN`, `maxTokens`), and summarizing memories all slot in here without touching the loop. |
 | [`context()`](../include/corvus/memory.h#L21) | Returns the messages **by value** (a copy). | The caller gets a consistent snapshot, even if another thread appends meanwhile. Future policies (trimming) apply *here*: `context()` returns what should be sent, which may be less than what's stored. |
-| [`appendAll(messages)`](../include/corvus/memory.h#L29) → [default](../src/memory.cpp#L9) | Records several turns, in order, as one unit. The default calls `append` once per message, so it is **not** atomic. An empty batch does nothing. | The loop commits each finished exchange (reply + every tool result) with one call, so memory never holds a tool call without its result. The default keeps older subclasses compiling; `SqliteMemory` will override it as one transaction. |
-| [`InMemoryMemory`](../include/corvus/memory.h#L36) → [impl](../src/memory.cpp) | A `vector<Message>` behind a mutex. Its [`appendAll`](../src/memory.cpp#L20) copies the batch and reserves space (at least doubling capacity) *before* touching the stored list, then moves the batch in under one lock. | Simplest correct default. Readers never see half a batch, and running out of memory while copying leaves the list unchanged. A `static_assert` checks that moving a `Message` can't throw, so the final moves can't fail half-way. |
+| [`appendAll(messages)`](../include/corvus/memory.h#L29) → [default](../src/memory.cpp#L10) | Records several turns, in order, as one unit. The default calls `append` once per message, so it is **not** atomic. An empty batch does nothing. | The loop commits each finished exchange (reply + every tool result) with one call, so memory never holds a tool call without its result. The default keeps older subclasses compiling; `SqliteMemory` will override it as one transaction. |
+| [`InMemoryMemory`](../include/corvus/memory.h#L36) → [impl](../src/memory.cpp) | A `vector<Message>` behind a mutex. Its [`appendAll`](../src/memory.cpp#L21) copies the batch and reserves space (at least doubling capacity) *before* touching the stored list, then moves the batch in under one lock. | Simplest correct default. Readers never see half a batch, and running out of memory while copying leaves the list unchanged. A `static_assert` checks that moving a `Message` can't throw, so the final moves can't fail half-way. |
 | [`inMemory()`](../include/corvus/memory.h#L51) | Factory returning a fresh `InMemoryMemory`. | Keeps call sites short and hides the concrete type. |
 
 **Sharp edges**

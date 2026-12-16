@@ -21,6 +21,12 @@ public:
     virtual std::vector<Message> context() const = 0;
     // Forget everything.
     virtual void clear() = 0;
+    // Record several turns, in order, as one unit. The agent loop commits each
+    // finished exchange (reply + every tool result) with one call. The default
+    // calls append() for each, which is NOT atomic: override it if a failure or
+    // another thread could otherwise expose half a batch. An empty batch does
+    // nothing.
+    virtual void appendAll(const std::vector<Message>& messages);
 };
 
 using MemoryPtr = std::shared_ptr<Memory>;
@@ -32,6 +38,9 @@ public:
     void append(const Message& message) override;
     std::vector<Message> context() const override;
     void clear() override;
+    // Atomic: readers see all of the batch or none of it, and if copying it
+    // runs out of memory the stored history is unchanged.
+    void appendAll(const std::vector<Message>& messages) override;
 
 private:
     mutable std::mutex mutex_;

@@ -2,8 +2,11 @@
 
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "corvus/llm_client.h"
+#include "corvus/mock_llm.h"
 
 using namespace corvus;
 
@@ -42,4 +45,59 @@ TEST_CASE("LLMResponse: usage counts default to zero") {
     CHECK(r.usage.completionTokens == 0);
     CHECK(r.usage.cacheReadTokens == 0);
     CHECK(r.usage.cacheWriteTokens == 0);
+}
+
+// ---- MockLLM: fail() and requests() --------------------------------------------------------
+
+namespace {
+
+LLMRequest requestWith(std::string text) {
+    LLMRequest request;
+    Message m;
+    m.role = "user";
+    m.content = std::move(text);
+    request.messages.push_back(std::move(m));
+    return request;
+}
+
+}  // namespace
+
+TEST_CASE("MockLLM: fail() keeps its place among replies") {
+    MockLLM llm;
+    llm.reply("a").fail(LLMError(LLMError::Kind::Server, 529, "overloaded")).reply("b");
+
+    CHECK(llm.complete(requestWith("1")).text == "a");
+    bool threw = false;
+    try {
+        llm.complete(requestWith("2"));
+    } catch (const LLMError& e) {
+        threw = true;
+        CHECK(e.kind() == LLMError::Kind::Server);
+        CHECK(e.httpStatus() == 529);
+        CHECK(std::string(e.what()) == "overloaded");
+    }
+    CHECK(threw);
+    CHECK(llm.complete(requestWith("3")).text == "b");
+}
+
+TEST_CASE("MockLLM: requests() records every call, including the one that threw") {
+    MockLLM llm;
+    llm.reply("a").fail(LLMError(LLMError::Kind::Network, 0, "dropped")).reply("b");
+
+    llm.complete(requestWith("1"));
+    CHECK_THROWS_AS(llm.complete(requestWith("2")), LLMError);
+    llm.complete(requestWith("3"));
+
+    const auto& requests = llm.requests();
+    REQUIRE(requests.size() == 3);
+    CHECK(requests[0].messages.at(0).content == "1");
+    CHECK(requests[1].messages.at(0).content == "2");
+    CHECK(requests[2].messages.at(0).content == "3");
+}
+
+TEST_CASE("MockLLM: a call on an empty queue is recorded too") {
+    MockLLM llm;
+    CHECK(llm.complete(requestWith("x")).text == "[MockLLM] no queued response");
+    REQUIRE(llm.requests().size() == 1);
+    CHECK(llm.requests()[0].messages.at(0).content == "x");
 }

@@ -5,7 +5,7 @@ namespace corvus {
 MockLLM& MockLLM::reply(std::string text) {
     LLMResponse r;
     r.text = std::move(text);
-    queue_.push_back(std::move(r));
+    enqueue(std::move(r));
     return *this;
 }
 
@@ -22,7 +22,7 @@ MockLLM& MockLLM::replyAndCallTool(std::string text, std::string toolName,
     call.name = std::move(toolName);
     call.arguments = std::move(argumentsJson);
     r.toolCalls.push_back(std::move(call));
-    queue_.push_back(std::move(r));
+    enqueue(std::move(r));
     return *this;
 }
 
@@ -35,7 +35,7 @@ MockLLM& MockLLM::callTools(std::vector<std::pair<std::string, std::string>> cal
         call.arguments = std::move(c.second);
         r.toolCalls.push_back(std::move(call));
     }
-    queue_.push_back(std::move(r));
+    enqueue(std::move(r));
     return *this;
 }
 
@@ -45,19 +45,29 @@ MockLLM& MockLLM::respond(LLMResponse response) {
             call.id = "mock-call-" + std::to_string(nextId_++);
         }
     }
-    queue_.push_back(std::move(response));
+    enqueue(std::move(response));
+    return *this;
+}
+
+MockLLM& MockLLM::fail(LLMError error) {
+    queue_.push_back(Step{LLMResponse{}, std::move(error)});
     return *this;
 }
 
 LLMResponse MockLLM::complete(const LLMRequest& request) {
+    requests_.push_back(request);
     if (queue_.empty()) {
         // Defensive default: a real backend always answers something.
         LLMResponse r;
         r.text = "[MockLLM] no queued response";
         return r;
     }
-    LLMResponse r = queue_.front();
+    Step step = std::move(queue_.front());
     queue_.pop_front();
+    if (step.error) {
+        throw *step.error;
+    }
+    LLMResponse r = std::move(step.response);
 
     // Emulate streaming for the text path so onToken-based tests have signal.
     if (request.onToken && !r.text.empty()) {

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <deque>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -38,14 +39,30 @@ public:
     // stopReason. Tool calls with an empty id get a unique one, like callTool.
     MockLLM& respond(LLMResponse response);
 
-    // Pops the next queued turn, ignoring the request's messages, tools and
-    // cancel token (it answers instantly). Its text (if any) is sent to
-    // onToken as one chunk. An empty queue returns the text
-    // "[MockLLM] no queued response" rather than throwing. Not thread-safe.
+    // Queue a turn that throws `error` instead of answering, in order with
+    // the other turns, so a test can fail any chosen call.
+    MockLLM& fail(LLMError error);
+
+    // Every request complete() received, oldest first, including calls that
+    // threw or found the queue empty.
+    const std::vector<LLMRequest>& requests() const { return requests_; }
+
+    // Records the request, then pops the next queued turn: throws it if it is
+    // a failure, otherwise answers instantly, ignoring the request's cancel
+    // token. Its text (if any) is sent to onToken as one chunk. An empty queue
+    // returns the text "[MockLLM] no queued response" rather than throwing.
+    // Not thread-safe.
     LLMResponse complete(const LLMRequest& request) override;
 
 private:
-    std::deque<LLMResponse> queue_;
+    struct Step {
+        LLMResponse response;
+        std::optional<LLMError> error;  // set: complete() throws this instead
+    };
+    void enqueue(LLMResponse response) { queue_.push_back(Step{std::move(response), {}}); }
+
+    std::deque<Step> queue_;
+    std::vector<LLMRequest> requests_;
     std::size_t nextId_ = 0;  // monotonic: ids stay unique across consume/enqueue
 };
 

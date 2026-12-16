@@ -378,3 +378,88 @@ TEST_CASE("LLMError reaches the caller through run() and future.get(); the agent
     REQUIRE(ctx.size() == 2);
     CHECK(ctx[0].content == "three");
 }
+
+// ---- A throwing tool becomes an error result -----------------------------------------------
+
+namespace {
+
+// Hand-written Tool subclasses break the "never throw" rule on purpose.
+struct ThrowsStd : Tool {
+    std::string name() const override { return "throws_std"; }
+    std::string description() const override { return "throws std::runtime_error"; }
+    std::string inputSchema() const override { return "{}"; }
+    ToolResult execute(const std::string&, const ToolContext&) override {
+        throw std::runtime_error("boom");
+    }
+};
+
+struct ThrowsInt : Tool {
+    std::string name() const override { return "throws_int"; }
+    std::string description() const override { return "throws an int"; }
+    std::string inputSchema() const override { return "{}"; }
+    ToolResult execute(const std::string&, const ToolContext&) override { throw 42; }
+};
+
+}  // namespace
+
+TEST_CASE("throwing tool: the model sees the error and the run goes on to its answer") {
+    std::string tool = "throws_std";
+    std::string expected = "ERROR: boom";
+    SUBCASE("std::exception") {}
+    SUBCASE("anything else") {
+        tool = "throws_int";
+        expected = "ERROR: unknown exception in tool";
+    }
+
+    auto memory = inMemory();
+    auto mock = std::make_shared<MockLLM>();
+    mock->callTool(tool, "{}").reply("recovered");
+    auto agent = AgentBuilder()
+                     .withModel(mock)
+                     .withMemory(memory)
+                     .withTool(std::make_shared<ThrowsStd>())
+                     .withTool(std::make_shared<ThrowsInt>())
+                     .build();
+    std::vector<std::string> observations;
+    AgentCallbacks cb;
+    cb.onToolResult = [&](const std::string&, const std::string& r) { observations.push_back(r); };
+
+    RunResult res = agent.run("go", cb);
+
+    CHECK(res.end == RunEnd::Answered);
+    CHECK(res.output == "recovered");
+    CHECK(res.toolCallsExecuted == 1);
+    REQUIRE(observations.size() == 1);
+    CHECK(observations[0] == expected);
+    const auto ctx = memory->context();
+    REQUIRE(ctx.size() == 4);
+    CHECK(ctx[2].content == expected);
+    checkEveryCallPaired(ctx);
+    // The second request carried the error back to the model.
+    REQUIRE(mock->requests().size() == 2);
+    CHECK(mock->requests()[1].messages.back().content == expected);
+}
+
+TEST_CASE("throwing tool: a working tool before it keeps its result too") {
+    auto memory = inMemory();
+    auto count = std::make_shared<int>(0);
+    auto mock = std::make_shared<MockLLM>();
+    mock->callTools({{"probe", "{}"}, {"throws_std", "{}"}}).reply("recovered");
+    auto agent = AgentBuilder()
+                     .withModel(mock)
+                     .withMemory(memory)
+                     .withTool(counting("probe", count))
+                     .withTool(std::make_shared<ThrowsStd>())
+                     .build();
+
+    RunResult res = agent.run("go");
+
+    CHECK(res.end == RunEnd::Answered);
+    CHECK(*count == 1);
+    CHECK(res.toolCallsExecuted == 2);
+    const auto ctx = memory->context();
+    REQUIRE(ctx.size() == 5);  // task, reply, two results, answer
+    CHECK(ctx[2].content == "ok");
+    CHECK(ctx[3].content == "ERROR: boom");
+    checkEveryCallPaired(ctx);
+}

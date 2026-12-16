@@ -95,6 +95,19 @@ ToolDecision decide(const ToolGate& gate, const ToolCall& call, const CancelToke
     }
 }
 
+// Tools must not throw; makeTool guarantees it, a hand-written Tool may not.
+// Same results as makeTool, so the exchange still completes and every call
+// keeps its paired result.
+ToolResult runTool(Tool& tool, const std::string& args, const ToolContext& ctx) {
+    try {
+        return tool.execute(args, ctx);
+    } catch (const std::exception& e) {
+        return ToolResult::fatal(e.what());
+    } catch (...) {
+        return ToolResult::fatal("unknown exception in tool");
+    }
+}
+
 AgentLimits limitsWithIterations(int maxIterations) {
     AgentLimits limits;
     limits.maxIterations = maxIterations;
@@ -398,7 +411,7 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
                         ctx.cancel = token;
                         // ctx.deadline stays unset for now; the per-tool
                         // timeout watchdog stamps it in Phase 1.
-                        toolResult = tool->execute(call.arguments, ctx);  // never throws
+                        toolResult = runTool(*tool, call.arguments, ctx);
                         ++result.toolCallsExecuted;
                     }
                 }

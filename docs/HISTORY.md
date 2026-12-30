@@ -498,6 +498,31 @@ themselves are still tested with mocks. HTTPS uses the same `SIGPIPE` guard but 
 
 ---
 
+## Era 18 — Build and packaging fixes (December 30, 2026)
+
+**Commit:** *(added after merge)*.
+
+**Goal.** The last of the three fix branches: problems that appear only when another project uses
+corvus.
+
+**What was wrong, and the fix**
+- **corvus could compile against the application's libraries.** FetchContent names are global and the
+  first declaration wins, so an application that fetched its own `nlohmann_json` handed corvus that
+  copy. Our names now carry a `corvus_` prefix.
+- **corvus set the application's build type** to Release if it had none. Now only for its own builds.
+- **A static corvus wasn't built to go into a shared library**, which ROS2 components and engine
+  plugins are. It is now compiled as position-independent code.
+- **`BUILD_SHARED_LIBS=ON` on Windows** made a DLL that nothing could link to. Its symbols are now
+  exported.
+- **OpenSSL 1.1 broke the build**, because cpp-httplib needs 3.0. An older version now counts as not
+  found: corvus builds without HTTPS and says so.
+- Two files of the maintainer's own tooling (`install.ps1`, `skills-lock.json`) left the repository.
+
+CI now builds [`tests/consumer`](../tests/consumer/CMakeLists.txt), a separate project that uses
+corvus from source and installed.
+
+---
+
 ## What's next
 
 The remaining Phase 1 branches (Anthropic and OpenAI clients, retries, per-tool timeout, SQLite

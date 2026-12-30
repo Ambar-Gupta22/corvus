@@ -858,18 +858,20 @@ specs into Anthropic JSON, parses the SSE stream) and `HttplibTransport` (moves 
 
 ## Part 8 — Scaffolding and workflows
 
-### `CMakeLists.txt` (root) · 166 lines
+### `CMakeLists.txt` (root) · 176 lines
 
 | Section | What | Why |
 |---|---|---|
 | `cmake_minimum_required(VERSION 3.18)` | Minimum CMake. | `FetchContent_Declare(SOURCE_SUBDIR)` is only honored from 3.18. Below that, fetched dependencies would be `add_subdirectory`'d and leak into our install/export set, silently. (Was 3.16 until PR #1's review.) |
 | `CORVUS_IS_TOP_LEVEL` | Detects whether corvus is the main project. | Tests default **on** only when top-level, so projects consuming corvus don't build our tests. |
 | Options | `CORVUS_BUILD_TESTS`, `CORVUS_BUILD_EXAMPLES` (off), `CORVUS_WITH_LLAMACPP` (reserved, Phase 2), `CORVUS_ENABLE_TLS` (on). | |
+| Default `Release` build type | Only when corvus is top-level. | Inside another project, the build type is that project's choice. |
 | C++17, extensions off | `-std=c++17`, not `gnu++17`. | Portable code across GCC/Clang/MSVC. |
-| FetchContent: cpp-httplib v0.65.0, nlohmann/json v3.11.3 | Release archives pinned by `URL_HASH SHA256=…`; `SOURCE_SUBDIR do-not-configure`; policy CMP0135 set to NEW. | **Hash, not tag:** a git tag can be moved to different code, a hash can't, so a compromised upstream can't silently change what we build. Archives are also faster than git clones. **Sources only:** we never run their CMake, so nothing of theirs enters our install. nlohmann/json is fetched now but first used in PR 2. To bump, change the URL's version and replace the hash with the new archive's `sha256sum`. |
+| FetchContent: cpp-httplib v0.65.0, nlohmann/json v3.11.3 | Release archives pinned by `URL_HASH SHA256=…`; `SOURCE_SUBDIR do-not-configure`; policy CMP0135 set to NEW. | **Hash, not tag:** a git tag can be moved to different code, a hash can't, so a compromised upstream can't silently change what we build. Archives are also faster than git clones. **Sources only:** we never run their CMake, so nothing of theirs enters our install. **Prefixed names** (`corvus_cpp_httplib`, `corvus_nlohmann_json`): FetchContent names are global and the first declaration wins, so a plain `nlohmann_json` would hand us the application's copy. To bump, change the URL's version and replace the hash with the new archive's `sha256sum`. |
 | `add_library(corvus …)` + `corvus::corvus` alias | The library target. | The alias gives the same name whether you use `add_subdirectory` or `find_package`. |
+| `POSITION_INDEPENDENT_CODE`, `WINDOWS_EXPORT_ALL_SYMBOLS` | Both on. | The first lets a static corvus go into a shared library (ROS2 component, engine plugin). The second makes `BUILD_SHARED_LIBS=ON` usable on Windows; before, the DLL had nothing to link against. |
 | `PRIVATE` include dirs for third-party | httplib/json headers visible only to corvus's own `.cpp` files. | **This is where "public headers stay dependency-light" is enforced.** |
-| TLS block | If OpenSSL is found: define `CORVUS_HAS_TLS`, link SSL/Crypto; otherwise a warning, and https fails at runtime with a clear message. | HTTPS is optional so offline/local builds don't need OpenSSL. |
+| TLS block | If OpenSSL 3.0 or newer is found: define `CORVUS_HAS_TLS`, link SSL/Crypto; otherwise a warning, and https fails at runtime with a clear message. | HTTPS is optional so offline/local builds don't need OpenSSL. cpp-httplib refuses to compile with an older one, so 1.1 now means "no HTTPS" and not a broken build. |
 | `WIN32` | Link `ws2_32` (sockets) and `crypt32` (system certs, with TLS). | Required by cpp-httplib on Windows. |
 | `APPLE` + TLS | Link `CFNetwork`, `CoreFoundation`, `Security` frameworks. | cpp-httplib v0.65 loads root CAs from the macOS Keychain by default; without these the link fails (broke macOS CI after the v0.65 bump). Kept on because Homebrew OpenSSL may not see the system trust store. |
 | Warnings | `/W4` or `-Wall -Wextra -Wpedantic`, on corvus only. | Strict for our code, without imposing it on consumers. |
@@ -882,7 +884,7 @@ was built with TLS**. A static library's private dependencies are still needed a
 final link; without this, `find_package(corvus)` succeeds and the link then fails with cryptic
 OpenSSL symbol errors.
 
-### `tests/CMakeLists.txt` · 35 lines and `tests/test_main.cpp` · 2 lines
+### `tests/CMakeLists.txt` · 40 lines and `tests/test_main.cpp` · 2 lines
 
 - doctest v2.4.11 is fetched sources-only (archive pinned by SHA-256, like the root dependencies)
   and wrapped in an `INTERFACE` target, because doctest's own CMake declares a minimum version
@@ -891,11 +893,17 @@ OpenSSL symbol errors.
   `DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN`.
 - `CORVUS_PROJECT_VERSION` is passed in from CMake for the version-sync test.
 
+### `tests/consumer/` · a project that depends on corvus
+
+A small application and a plugin, built only in CI. It uses corvus both ways: from source (static)
+and installed (shared). From source it declares its own `cpp_httplib` and `nlohmann_json` first, and
+checks that corvus ignores them and leaves `CMAKE_BUILD_TYPE` alone.
+
 ### `examples/CMakeLists.txt` · 4 lines
 
 Builds `mock_quickstart` when `-DCORVUS_BUILD_EXAMPLES=ON`. It runs offline.
 
-### `.github/workflows/ci.yml` · 75 lines
+### `.github/workflows/ci.yml` · 101 lines
 
 Runs with `permissions: contents: read` (least privilege), and every action is pinned by commit SHA
 with the version in a comment. A tag can be moved to different code; a SHA can't.
@@ -903,7 +911,7 @@ with the version in a comment. A tag can be moved to different code; a SHA can't
 
 | Job | What | Catches |
 |---|---|---|
-| `build-test` matrix | Ubuntu/gcc, Ubuntu/clang, macOS/clang, Windows/MSVC; Release; examples on. | Compiler and platform differences (MSVC is strict about transitive includes). |
+| `build-test` matrix | Ubuntu/gcc, Ubuntu/clang, macOS/clang, Windows/MSVC; Release; examples on. Also builds `tests/consumer` from source and against an installed shared corvus. | Compiler and platform differences (MSVC is strict about transitive includes). |
 | `sanitizers` | Ubuntu, Debug, `-fsanitize=address,undefined`. | Memory errors and undefined behavior. |
 | `tsan` | Ubuntu, clang, `-fsanitize=thread`. | Data races. It has real work to do: the `runAsync`, overlap, and destroy-mid-run tests. |
 
@@ -917,7 +925,6 @@ with the version in a comment. A tag can be moved to different code; a SHA can't
 | `.github/dependabot.yml` | Weekly bumps for the SHA-pinned GitHub Actions. Can't see the CMake archive pins, which are bumped by hand. | No. |
 | `.gitattributes` | Marks `*.html` as documentation for GitHub's language stats. | No. |
 | `.gitignore` | Build output, models, secrets, local AI-tool folders. | No. |
-| `install.ps1`, `skills-lock.json` | Maintainer's local AI-assistant tooling. | No; not part of the library. |
 | `ai-agent orchestration architecture.html` | The original long-form vision document. | Background reading only; the specs supersede it. |
 
 ### Test suite map (142 cases; 143 on Linux and macOS)
@@ -1048,7 +1055,7 @@ one message at a time) so the request prefix stays cacheable.
 | Plain `http://` accepted for any host, so auth headers could go out in cleartext | [httplib_transport.cpp](../src/httplib_transport.cpp#L104) | Known gap → first client PR (keys arrive there) |
 | `readTimeout` is per read, with no total deadline; streamed 2xx bodies aren't size-capped here | [http_transport.h L24](../include/corvus/http_transport.h#L24) | Known gap → first client PR (httplib's `set_max_timeout` + an SSE accumulation cap) |
 | Header guard was CR/LF-only; URL path unchecked; errors echoed raw URL | [httplib_transport.cpp](../src/httplib_transport.cpp#L52) | **Fixed in PR #7** |
-| Dependencies pinned by movable git tag; cpp-httplib v0.18.3 in range of published advisories | [CMakeLists.txt](../CMakeLists.txt#L30) | **Fixed in PR #7** (v0.65.0, SHA-256 pins) |
+| Dependencies pinned by movable git tag; cpp-httplib v0.18.3 in range of published advisories | [CMakeLists.txt](../CMakeLists.txt#L31) | **Fixed in PR #7** (v0.65.0, SHA-256 pins) |
 | A tool could run after a cancel, if the gate then allowed it | [agent.cpp L424](../src/agent.cpp#L424) | **Fixed in `fix/loop-safety`** |
 | A refused answer stayed in memory and could get later requests refused | [agent.cpp L337](../src/agent.cpp#L337) | **Fixed in `fix/loop-safety`** |
 | A failed `build()` left some tools in a shared registry | [agent_builder.cpp L39](../src/agent_builder.cpp#L39) | **Fixed in `fix/loop-safety`** |

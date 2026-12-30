@@ -45,6 +45,14 @@ jobs:
       - name: Test
         run: ctest --test-dir build --build-config Release --output-on-failure
 
+      # Our copy of cpp-httplib must not share names with the application's.
+      - name: Check that httplib symbols are private
+        if: runner.os == 'Linux'
+        run: |
+          nm -C build/libcorvus.a > symbols.txt
+          grep -q 'corvus_httplib::' symbols.txt
+          ! grep -E '(^|[^_[:alnum:]])httplib::' symbols.txt
+
   sanitizers:
     name: ubuntu / asan+ubsan
     runs-on: ubuntu-latest

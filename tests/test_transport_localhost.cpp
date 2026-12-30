@@ -78,14 +78,15 @@ TEST_CASE("localhost: request and response cross a real socket whole, without wa
     CHECK(std::count(r.headers.begin(), r.headers.end(),
                      std::pair<std::string, std::string>("request-id", "r1")) == 1);
     CHECK(body == std::string(5000, 'x'));
-    // "Expect: 100-continue" makes the client hold the body back until the
-    // server answers, up to a second if the server ignores the header.
+    // This header would make the client wait up to a second for a server that
+    // ignores it, before sending the body.
     CHECK(head.find("expect:") == std::string::npos);
 }
 
 TEST_CASE("localhost: a streamed reply arrives through onChunk") {
     LocalServer server([](Connection& c) {
         c.readHead();
+        c.readBody(2);
         c.send("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n");
         c.send("3\r\ndef\r\n0\r\n\r\n");
     });
@@ -135,6 +136,7 @@ TEST_CASE("localhost: the caller's signal setup is left as it was") {
     SUBCASE("onChunk runs with the caller's own mask") {
         LocalServer server([](Connection& c) {
             c.readHead();
+            c.readBody(2);
             c.send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
         });
         bool blockedInCallback = true;

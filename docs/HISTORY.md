@@ -474,6 +474,30 @@ This is the first of three fix branches; the transport and the build follow.
 
 ---
 
+## Era 17 — Transport fixes (December 30, 2026)
+
+**Commit:** *(added after merge)*.
+
+**Goal.** The second of the three fix branches: problems in the network layer that a mock can't show.
+
+**What was wrong, and the fix**
+- **A server hanging up mid-upload killed the process** on Linux and macOS. Writing to a closed
+  connection raises the `SIGPIPE` signal, whose default action is to end the program. The transport
+  now blocks it during a request (Linux) or turns it off on the socket (macOS), and leaves the
+  caller's signal setup as it was.
+- **Most requests could wait a full second.** For bodies over 1 KB, cpp-httplib asks the server for
+  permission to send, and waits a second if the server ignores the question. The limit is now 1 MB.
+  Turning it off was the first plan, but a test showed that an early "413 too large" was then lost.
+- **Our copy of cpp-httplib could be mixed up with the application's.** It now has its own namespace,
+  and CI checks the built library for leftovers.
+
+These tests need a real connection, so the suite now has a small server on `127.0.0.1`. The clients
+themselves are still tested with mocks. HTTPS uses the same `SIGPIPE` guard but has no test yet.
+
+4 new tests (142 cases total), and one more on Linux and macOS.
+
+---
+
 ## What's next
 
 The remaining Phase 1 branches (Anthropic and OpenAI clients, retries, per-tool timeout, SQLite

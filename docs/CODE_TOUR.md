@@ -419,8 +419,9 @@ never touch the network. The fix is a seam, and PR #1 cut it at **raw HTTP bytes
 
 Why cut there: HTTP semantics never change, while provider formats change often, and a contract
 should sit on stable ground. The alternatives were rejected: a shared "provider event" layer
-(Anthropic and OpenAI stream differently, so it would leak) and a localhost test server (real
-sockets make CI flaky).
+(Anthropic and OpenAI stream differently, so it would leak) and testing the clients
+against a localhost server (slow, and hard to script exactly). A few localhost tests do exist, only
+for what a mock can't show: see `test_transport_localhost.cpp` below.
 
 ### `include/corvus/http_transport.h` · 66 lines
 
@@ -442,21 +443,24 @@ sockets make CI flaky).
 Why the non-2xx case skips `onChunk`: the client's streaming parser expects SSE events, and a JSON
 error body would confuse it. The client parses `body` instead.
 
-### `src/httplib_transport.cpp` · 248 lines
+### `src/httplib_transport.cpp` · 339 lines
 
 All cpp-httplib code lives in this one file, in an anonymous namespace.
 
 | Symbol | What | Why |
 |---|---|---|
-| [`kErrorBodyCap` / `kMaxBodyBytes`](../src/httplib_transport.cpp#L19) | 256 KB / 64 MB. | Bound memory. A hostile server declaring a huge body could otherwise cause `bad_alloc`, i.e. an exception escaping a never-throw function (found in PR #1 review). |
-| [`isCtl`](../src/httplib_transport.cpp#L29) | True for bytes below 0x20 and for 0x7F. | One definition of "control byte" for every guard below. |
-| [`isHeaderName`](../src/httplib_transport.cpp#L33) | Header name must be a non-empty RFC 9110 token. | Rules out CR/LF, NUL, spaces and `:`. A `:` in a name would split it into a forged name/value pair. |
-| [`isHeaderValue`](../src/httplib_transport.cpp#L46) | Header value may contain HTAB but no other control byte. | **Header injection:** a `\r\n` in a value would write extra headers, or a second request, onto the wire. httplib only checks this on a code path we don't use. Not exploitable today, but the Phase 1 HttpRequest *tool* will let model-influenced values reach here. Was CR/LF-only until `fix/transport-hardening`. |
-| [`redactUrl`](../src/httplib_transport.cpp#L56) | The URL as it appears in an `invalid url:` error: control bytes escaped as `\xHH`, userinfo replaced by `<redacted>`, query and fragment replaced by `?<redacted>`. | Error text ends up in logs. Raw bytes would allow log injection, and userinfo or `?key=…` can carry credentials. |
-| [`splitUrl`](../src/httplib_transport.cpp#L81) | Splits into base + path. Accepts only `http://`/`https://`; rejects control bytes and spaces **anywhere** in the URL, and `@` in the authority. | **Userinfo attack:** `https://api.anthropic.com@evil.example/` actually connects to `evil.example`, and would send the API key there under a valid TLS certificate for the attacker's host. **Whole-URL check:** httplib's path encoder stops at the first NUL, silently truncating the path, so rejecting is safer than relying on its encoding. |
-| [`iequals`](../src/httplib_transport.cpp#L109) | Case-insensitive compare. | Header names are case-insensitive; used to detect a caller's `Content-Type`. |
-| [`HttplibTransport::post`](../src/httplib_transport.cpp#L123) | The real request. | Steps below. |
-| [`defaultHttpTransport()`](../src/httplib_transport.cpp#L246) | `make_shared<HttplibTransport>()`. | |
+| [`CPPHTTPLIB_EXPECT_100_THRESHOLD`](../src/httplib_transport.cpp#L11) | 1 MB instead of httplib's 1 KB. | Above it, httplib asks the server's permission before sending the body (`Expect: 100-continue`) and waits up to a second if the server ignores the question. At 1 KB, nearly every LLM request could wait. Never asking would lose an early "413 too large" on huge uploads. |
+| [`#define httplib corvus_httplib`](../src/httplib_transport.cpp#L15) | Our copy of the library gets its own namespace. | httplib is header-only. If the application also uses it, with another version or other settings, the linker would silently merge the two copies. CI checks that no `httplib::` symbol is left in the library. |
+| [`SigpipeBlock`](../src/httplib_transport.cpp#L146) | Keeps the `SIGPIPE` signal away from this thread during a request (Linux), then restores the caller's signal mask. macOS uses the socket option `SO_NOSIGPIPE` instead; Windows has no such signal. | Writing to a connection the server has closed raises `SIGPIPE`, which by default **kills the whole process**. Blocking also covers HTTPS, where OpenSSL does the writing. `Pause` gives `onChunk` the caller's own mask back. |
+| [`kErrorBodyCap` / `kMaxBodyBytes`](../src/httplib_transport.cpp#L42) | 256 KB / 64 MB. | Bound memory. A hostile server declaring a huge body could otherwise cause `bad_alloc`, i.e. an exception escaping a never-throw function (found in PR #1 review). |
+| [`isCtl`](../src/httplib_transport.cpp#L52) | True for bytes below 0x20 and for 0x7F. | One definition of "control byte" for every guard below. |
+| [`isHeaderName`](../src/httplib_transport.cpp#L56) | Header name must be a non-empty RFC 9110 token. | Rules out CR/LF, NUL, spaces and `:`. A `:` in a name would split it into a forged name/value pair. |
+| [`isHeaderValue`](../src/httplib_transport.cpp#L69) | Header value may contain HTAB but no other control byte. | **Header injection:** a `\r\n` in a value would write extra headers, or a second request, onto the wire. httplib only checks this on a code path we don't use. Not exploitable today, but the Phase 1 HttpRequest *tool* will let model-influenced values reach here. Was CR/LF-only until `fix/transport-hardening`. |
+| [`redactUrl`](../src/httplib_transport.cpp#L79) | The URL as it appears in an `invalid url:` error: control bytes escaped as `\xHH`, userinfo replaced by `<redacted>`, query and fragment replaced by `?<redacted>`. | Error text ends up in logs. Raw bytes would allow log injection, and userinfo or `?key=…` can carry credentials. |
+| [`splitUrl`](../src/httplib_transport.cpp#L104) | Splits into base + path. Accepts only `http://`/`https://`; rejects control bytes and spaces **anywhere** in the URL, and `@` in the authority. | **Userinfo attack:** `https://api.anthropic.com@evil.example/` actually connects to `evil.example`, and would send the API key there under a valid TLS certificate for the attacker's host. **Whole-URL check:** httplib's path encoder stops at the first NUL, silently truncating the path, so rejecting is safer than relying on its encoding. |
+| [`iequals`](../src/httplib_transport.cpp#L132) | Case-insensitive compare. | Header names are case-insensitive; used to detect a caller's `Content-Type`. |
+| [`HttplibTransport::post`](../src/httplib_transport.cpp#L206) | The real request. | Steps below. |
+| [`defaultHttpTransport()`](../src/httplib_transport.cpp#L337) | `make_shared<HttplibTransport>()`. | |
 
 **`post` step by step**
 
@@ -469,7 +473,8 @@ All cpp-httplib code lives in this one file, in an anonymous namespace.
    and can be overridden.
 4. **Pre-flight cancel:** if the token has already fired, return `"cancelled"` without connecting.
    This comes *after* validation, so malformed input is always reported as such.
-5. Configure the client: timeouts, and `set_follow_location(false)` (**no redirects**, so a
+5. Block `SIGPIPE` (see `SigpipeBlock`), then configure the client: timeouts, and
+   `set_follow_location(false)` (**no redirects**, so a
    key-bearing request can't be bounced to another host).
 6. The `response_handler` records the status **before** any body byte arrives, which is what lets
    the next step route bytes by status.
@@ -516,7 +521,7 @@ Concretely, the mock mirrors:
 Pins both transports to one contract. Mock tests cover FIFO order, request recording, an empty queue
 (an error, not a throw), streaming order, collapse-to-body, non-2xx handling, receiver abort, and
 pre-flight and mid-stream cancel. Real-transport tests exercise only the guards that fail **before
-connecting**, so the suite still never touches the network:
+connecting**:
 - malformed URL, userinfo, and control bytes or spaces anywhere in the URL;
 - error redaction (escaped control bytes, redacted userinfo and query);
 - header names that aren't tokens, and control bytes in header values (never echoed);
@@ -525,6 +530,21 @@ connecting**, so the suite still never touches the network:
 
 The "tab is accepted" test uses a pre-cancelled token: reaching `"cancelled"` proves the header
 passed validation without opening a socket.
+
+### `tests/test_transport_localhost.cpp` · 178 lines, 4 cases (5 on Linux and macOS)
+
+Runs the real transport against [`LocalServer`](../tests/local_server.h#L131), a small server on
+`127.0.0.1` that serves one connection on a port picked by the OS. Nothing leaves the machine. It
+covers only what a mock can't show:
+- a request and its reply cross the socket whole, with no `Expect` header on a normal request;
+- a chunked reply reaches `onChunk`;
+- an 8 MB upload refused early still returns the server's 413;
+- a server hanging up mid-upload is an error, not a crash;
+- the caller's signal mask is intact, inside `onChunk` too, and no `SIGPIPE` is left pending
+  (Linux and macOS).
+
+**Sharp edge:** these tests use plain HTTP. HTTPS runs through the same `SIGPIPE` guard but has no
+test of its own, because that needs a TLS test server. *Known gap.*
 
 **Sharp edge:** neither transport header is included by `corvus.h`. *Intended*: the transport is
 plumbing for backend implementers, and `mock_http_transport.h` is a test utility. Include them
@@ -900,7 +920,7 @@ with the version in a comment. A tag can be moved to different code; a SHA can't
 | `install.ps1`, `skills-lock.json` | Maintainer's local AI-assistant tooling. | No; not part of the library. |
 | `ai-agent orchestration architecture.html` | The original long-form vision document. | Background reading only; the specs supersede it. |
 
-### Test suite map (138 cases)
+### Test suite map (142 cases; 143 on Linux and macOS)
 
 | File | Cases | What it pins |
 |---|---|---|
@@ -915,6 +935,7 @@ with the version in a comment. A tag can be moved to different code; a SHA can't
 | `test_args.cpp` | 6 | `Args` parsing, null-as-absent, strict getters, integer rules |
 | `test_typed_tool.cpp` | 10 | Schema derivation, binding, optional/defaults, range checks, both `run` forms, build-time errors, agent loop |
 | `test_transport_contract.cpp` | 20 | Mock/real transport contract and input guards (see Part 5) |
+| `test_transport_localhost.cpp` | 4 (5) | The real transport on a real socket: no `Expect` wait, early refusal, hang-up mid-upload, signal mask (see Part 5) |
 | `test_version.cpp` | 1 | Header version macros equal the CMake version |
 
 ### Recipes
@@ -1024,13 +1045,16 @@ one message at a time) so the request prefix stays cacheable.
 | Cancel takes effect only at the next iteration; remaining calls of the turn still run | [agent.cpp L398](../src/agent.cpp#L398) | **Fixed in `feat/client-contract`** (checked after the model call and before each tool) |
 | Cut-off / refused / filtered answers reported as complete; a half-written tool call would run | [agent.cpp L337](../src/agent.cpp#L337) | **Fixed in `feat/client-contract`** (`StopReason`, `RunResult::end`) |
 | Any string accepted as a tool name (provider 400 on every request) | [tool_registry.cpp L18](../src/tool_registry.cpp#L18) | **Fixed in `feat/client-contract`** |
-| Plain `http://` accepted for any host, so auth headers could go out in cleartext | [httplib_transport.cpp](../src/httplib_transport.cpp#L81) | Known gap → first client PR (keys arrive there) |
+| Plain `http://` accepted for any host, so auth headers could go out in cleartext | [httplib_transport.cpp](../src/httplib_transport.cpp#L104) | Known gap → first client PR (keys arrive there) |
 | `readTimeout` is per read, with no total deadline; streamed 2xx bodies aren't size-capped here | [http_transport.h L24](../include/corvus/http_transport.h#L24) | Known gap → first client PR (httplib's `set_max_timeout` + an SSE accumulation cap) |
-| Header guard was CR/LF-only; URL path unchecked; errors echoed raw URL | [httplib_transport.cpp](../src/httplib_transport.cpp#L29) | **Fixed in PR #7** |
+| Header guard was CR/LF-only; URL path unchecked; errors echoed raw URL | [httplib_transport.cpp](../src/httplib_transport.cpp#L52) | **Fixed in PR #7** |
 | Dependencies pinned by movable git tag; cpp-httplib v0.18.3 in range of published advisories | [CMakeLists.txt](../CMakeLists.txt#L30) | **Fixed in PR #7** (v0.65.0, SHA-256 pins) |
 | A tool could run after a cancel, if the gate then allowed it | [agent.cpp L424](../src/agent.cpp#L424) | **Fixed in `fix/loop-safety`** |
 | A refused answer stayed in memory and could get later requests refused | [agent.cpp L337](../src/agent.cpp#L337) | **Fixed in `fix/loop-safety`** |
 | A failed `build()` left some tools in a shared registry | [agent_builder.cpp L39](../src/agent_builder.cpp#L39) | **Fixed in `fix/loop-safety`** |
+| On Linux and macOS, a server hanging up mid-upload killed the process (`SIGPIPE`) | [httplib_transport.cpp L146](../src/httplib_transport.cpp#L146) | **Fixed in `fix/transport`** (HTTPS path not tested separately) |
+| Requests over 1 KB could wait a second for a server that ignores `Expect` | [httplib_transport.cpp L11](../src/httplib_transport.cpp#L11) | **Fixed in `fix/transport`** (still possible above 1 MB) |
+| An application's own cpp-httplib could be mixed with ours by the linker | [httplib_transport.cpp L15](../src/httplib_transport.cpp#L15) | **Fixed in `fix/transport`** |
 | `build()` twice threw on duplicate tools | [agent_builder.cpp](../src/agent_builder.cpp#L7) | **Fixed in PR #2** |
 | MockLLM ids could repeat | [mock_llm.cpp](../src/mock_llm.cpp) | **Fixed in PR #2** |
 | Strategy error promised ReAct "in Phase 1" | [agent_builder.cpp](../src/agent_builder.cpp#L7) | **Fixed in PR #2** |

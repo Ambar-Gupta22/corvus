@@ -159,7 +159,7 @@ For the exact file and line of each pattern, see
 | **Memory only receives whole exchanges.** | A failed call or a throwing tool must never leave an unanswered task or a tool call without its result: providers reject every later request, and a saved conversation would stay broken. | The loop buffers each exchange and commits it with one `Memory::appendAll`; `test_exchange_commits.cpp` checks every exit path |
 | **No silent tool shadowing.** | A malicious or misconfigured tool registered under a trusted tool's name would hijack its calls. | `registerTool` throws on duplicates unless `OverwritePolicy::Replace` |
 | **`HttpTransport::post` never throws.** | Retry logic branches on values (`status`, `error`), not on exception types. | Response body capped at 64 MB (no `bad_alloc`); all failures mapped to `status == 0` + `error` |
-| **Tests are offline and deterministic.** | CI must run anywhere, free, reproducibly. | Only mocks in the test path; real-transport tests fail *before* connecting |
+| **Tests are offline and deterministic.** | CI must run anywhere, free, reproducibly. | Mocks in the test path; the few real-transport tests stop *before* connecting or talk to a server on `127.0.0.1` |
 | **Public headers stay dependency-light.** | Users shouldn't inherit our third-party libraries. | `PRIVATE` include dirs in CMake; review |
 
 ---

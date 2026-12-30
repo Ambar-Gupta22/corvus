@@ -3,12 +3,35 @@
 #ifdef CORVUS_HAS_TLS
 #define CPPHTTPLIB_OPENSSL_SUPPORT
 #endif
+// Above this size httplib sends "Expect: 100-continue": it asks before sending
+// the body, and waits up to a second for a server that ignores the question.
+// Its default is 1 KB, which is nearly every LLM request. Never asking is wrong
+// too: a server that refuses a huge upload early (413) closes the connection
+// while we are still sending, and httplib then drops that answer.
+#define CPPHTTPLIB_EXPECT_100_THRESHOLD (1024 * 1024)
+// Everything in httplib is inline in `namespace httplib`. An application with
+// its own copy (another version, or other settings) would have the linker merge
+// the two. Renaming the namespace keeps ours separate.
+#define httplib corvus_httplib
 #include <httplib.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <string>
+
+// Writing to a connection the server has closed raises SIGPIPE on Linux and
+// macOS, and its default action kills the process. macOS can turn that off per
+// socket. Elsewhere we block the signal, because OpenSSL writes to the socket
+// itself and offers no flag for it.
+#if !defined(_WIN32) && !defined(SO_NOSIGPIPE)
+#define CORVUS_BLOCK_SIGPIPE
+#include <pthread.h>
+#include <signal.h>
+#include <time.h>
+
+#include <cerrno>
+#endif
 
 namespace corvus {
 namespace {
@@ -118,6 +141,66 @@ bool iequals(const std::string& a, const char* b) {
     return true;
 }
 
+// Keeps SIGPIPE away from this thread while it lives, then puts the caller's
+// signal mask back. Does nothing where the signal is not a problem (see above).
+class SigpipeBlock {
+public:
+    SigpipeBlock() { block(); }
+    ~SigpipeBlock() { restore(); }
+    SigpipeBlock(const SigpipeBlock&) = delete;
+    SigpipeBlock& operator=(const SigpipeBlock&) = delete;
+
+    // Caller code (onChunk) must see its own mask: a program piped into `head`
+    // expects SIGPIPE to end it when it prints.
+    class Pause {
+    public:
+        explicit Pause(SigpipeBlock& b) : block_(b) { block_.restore(); }
+        ~Pause() { block_.block(); }
+        Pause(const Pause&) = delete;
+        Pause& operator=(const Pause&) = delete;
+
+    private:
+        SigpipeBlock& block_;
+    };
+
+private:
+#ifdef CORVUS_BLOCK_SIGPIPE
+    void block() {
+        sigset_t pending;
+        sigemptyset(&pending);
+        sigpending(&pending);
+        wasPending_ = sigismember(&pending, SIGPIPE) == 1;
+        const sigset_t pipe = sigpipeOnly();
+        pthread_sigmask(SIG_BLOCK, &pipe, &callerMask_);
+    }
+
+    void restore() {
+        // Take back a SIGPIPE our writes caused, or it would fire on unblock.
+        // One that was waiting before we started is the caller's to handle.
+        if (!wasPending_) {
+            const sigset_t pipe = sigpipeOnly();
+            const timespec noWait{};
+            while (sigtimedwait(&pipe, nullptr, &noWait) == -1 && errno == EINTR) {
+            }
+        }
+        pthread_sigmask(SIG_SETMASK, &callerMask_, nullptr);
+    }
+
+    static sigset_t sigpipeOnly() {
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGPIPE);
+        return set;
+    }
+
+    sigset_t callerMask_;
+    bool wasPending_ = false;
+#else
+    void block() {}
+    void restore() {}
+#endif
+};
+
 class HttplibTransport final : public HttpTransport {
 public:
     HttpResponse post(const HttpRequest& req, const ChunkCallback& onChunk,
@@ -167,7 +250,14 @@ public:
             return out;
         }
 
+        SigpipeBlock sigpipe;  // before the client: closing a TLS connection writes too
         httplib::Client cli(u.base);
+#ifdef SO_NOSIGPIPE
+        cli.set_socket_options([](socket_t s) {
+            const int on = 1;
+            ::setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+        });
+#endif
         cli.set_connection_timeout(req.connectTimeout);
         cli.set_read_timeout(req.readTimeout);
         cli.set_write_timeout(req.readTimeout);
@@ -199,6 +289,7 @@ public:
             }
             const bool ok2xx = status / 100 == 2;
             if (onChunk && ok2xx) {
+                const SigpipeBlock::Pause callerSignals(sigpipe);
                 if (!onChunk(data, len)) {
                     aborted = true;
                     return false;

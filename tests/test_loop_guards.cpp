@@ -299,6 +299,40 @@ TEST_CASE("cancel-aware gate stops waiting when the run is cancelled") {
     CHECK(res.output == "[cancelled]");
 }
 
+TEST_CASE("cancel while the gate decides: an allowed call still does not run") {
+    auto memory = inMemory();
+    auto count = std::make_shared<int>(0);
+    auto mock = std::make_shared<MockLLM>();
+    mock->callTools({{"move_to", "{}"}, {"move_to", "{}"}}).reply("never reached");
+    CancelToken token;
+    int gateCalls = 0;
+    // A gate that can't see the token: the operator hits stop while its dialog
+    // is open, then the dialog answers "allow".
+    auto agent = AgentBuilder()
+                     .withModel(mock)
+                     .withMemory(memory)
+                     .withTool(countingTool("move_to", count))
+                     .withToolGate([&](const ToolCall&) {
+                         ++gateCalls;
+                         token.cancel();
+                         return ToolDecision::allow();
+                     })
+                     .build();
+
+    RunResult res = agent.runAsync("go", token).get();
+
+    CHECK(*count == 0);
+    CHECK(gateCalls == 1);  // the second call is skipped before the gate
+    CHECK(res.end == RunEnd::Cancelled);
+    CHECK(res.toolCallsExecuted == 0);
+    CHECK(res.toolCallsDenied == 0);
+    CHECK(res.toolCallsSkipped == 2);
+    auto ctx = memory->context();
+    REQUIRE(ctx.size() == 4);  // task, reply, and a paired result for each call
+    CHECK(ctx[2].content == "ERROR: skipped: run cancelled");
+    CHECK(ctx[3].content == "ERROR: skipped: run cancelled");
+}
+
 TEST_CASE("callbacks fire once per requested call, including skipped and denied ones") {
     auto count = std::make_shared<int>(0);
     auto mock = std::make_shared<MockLLM>();

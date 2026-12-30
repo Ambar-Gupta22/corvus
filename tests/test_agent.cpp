@@ -223,6 +223,21 @@ TEST_CASE("repeated build() with a shared registry keeps anti-shadowing") {
     CHECK_THROWS_AS(other.build(), std::invalid_argument);
 }
 
+TEST_CASE("a failed build() leaves a shared registry unchanged") {
+    auto registry = std::make_shared<ToolRegistry>();
+    registry->registerTool(echoTool());
+    auto extra = makeTool("delete_file", "d", "{}",
+                          [](const std::string&) -> std::string { return "ok"; });
+
+    AgentBuilder builder;
+    builder.withModel(std::make_shared<MockLLM>()).withRegistry(registry);
+    builder.withTool(extra).withTool(echoTool());  // the second name is taken
+    CHECK_THROWS_AS(builder.build(), std::invalid_argument);
+
+    CHECK_FALSE(registry->has("delete_file"));  // no other agent may be offered it
+    CHECK(registry->size() == 1);
+}
+
 TEST_CASE("MockLLM tool-call ids stay unique across consume and re-enqueue") {
     MockLLM mock;
     mock.callTool("t", "{}");

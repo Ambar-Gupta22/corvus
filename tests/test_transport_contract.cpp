@@ -55,6 +55,30 @@ TEST_CASE("mock transport with an empty queue reports a transport failure, not a
     CHECK(r.error == "MockHttpTransport: no scripted response");
 }
 
+TEST_CASE("a scripted transport failure keeps its error text, streamed or not") {
+    MockHttpTransport mock;
+    HttpResponse failed;  // status 0: no HTTP exchange happened
+    failed.error = "Connection refused";
+    mock.enqueue(failed);
+    mock.enqueue(failed);
+
+    const auto plain = mock.post(req(), nullptr, {});
+    CHECK(plain.status == 0);
+    CHECK(plain.error == "Connection refused");
+
+    bool onChunkCalled = false;
+    const auto streamed = mock.post(
+        req(),
+        [&](const char*, std::size_t) {
+            onChunkCalled = true;
+            return true;
+        },
+        {});
+    CHECK(streamed.status == 0);
+    CHECK(streamed.error == "Connection refused");
+    CHECK_FALSE(onChunkCalled);
+}
+
 TEST_CASE("streamed script delivers chunks in order and leaves body empty") {
     MockHttpTransport mock;
     mock.enqueueStream(200, {"data: a\n\n", "data: b\n\n", "data: [DONE]\n\n"});

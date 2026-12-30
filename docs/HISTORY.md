@@ -444,6 +444,36 @@ separately.
 
 ---
 
+## Era 16 — Loop safety fixes (December 30, 2026)
+
+**Commit:** *(added after merge)*.
+
+**Goal.** A code review before the first real client found problems in code that is already merged.
+This is the first of three fix branches; the transport and the build follow.
+
+**What was wrong, and the fix**
+- **A tool could run after a cancel.** The loop checked for cancel before asking the tool gate, but
+  not after. An operator could press stop while an "allow this move?" dialog was open, and the robot
+  moved if the dialog then said yes. The loop now checks again after the gate.
+- **A refusal could block the whole conversation.** The refused question and partial answer were
+  stored and sent again with every later request. Now only a cut-off (`MaxTokens`) answer is stored,
+  so "continue" still works; a refused or filtered exchange is dropped. This reverses part of
+  decision 3 in the [client contract](specs/2026-12-08-client-contract-design.md), following
+  Anthropic's advice to discard partial output after a refusal.
+- **A failed `build()` left tools in a shared registry**, so another agent could offer them. The new
+  `ToolRegistry::registerTools` adds all tools or none.
+- **`runAsync` with its result ignored blocked the caller**, because a `std::async` future waits in
+  its destructor. It is now `[[nodiscard]]`, and the wait is documented. Running on our own threads
+  would remove it, but a thread still running at program exit is a worse problem.
+- **The README said a failed run can always be repeated.** That holds only if the first model call
+  failed. Later, finished tools have already acted, so the advice is now to ask the model to
+  continue.
+- **`MockHttpTransport` lost the error text** of a scripted network failure.
+
+6 new tests (138 cases total).
+
+---
+
 ## What's next
 
 The remaining Phase 1 branches (Anthropic and OpenAI clients, retries, per-tool timeout, SQLite

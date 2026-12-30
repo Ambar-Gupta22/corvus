@@ -27,6 +27,11 @@ public:
     // Checking here turns a 400 on every request into an error at startup.
     void registerTool(ToolPtr tool, OverwritePolicy policy = OverwritePolicy::Error);
 
+    // Adds every tool, or none: if one is null or its name is invalid or taken
+    // by a different tool, throws std::invalid_argument and changes nothing.
+    // A tool object that is already registered is accepted and left in place.
+    void registerTools(const std::vector<ToolPtr>& tools);
+
     // The tool registered under `name`, or nullptr if there is none.
     ToolPtr get(const std::string& name) const;
     bool has(const std::string& name) const;

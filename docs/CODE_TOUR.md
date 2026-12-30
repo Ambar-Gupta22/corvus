@@ -279,7 +279,7 @@ equivalent hand-written schema" and the end-to-end agent-loop case.
 
 ---
 
-### `include/corvus/tool_registry.h` + `src/tool_registry.cpp` · 44 + 80 lines · since Phase 0
+### `include/corvus/tool_registry.h` + `src/tool_registry.cpp` · 49 + 110 lines · since Phase 0
 
 **Role.** The thread-safe toolbox: name → tool. It is deliberately "dumb": no permissions, no
 per-agent views. Access control goes in a layer *above* it in Phase 4 (decision 8).
@@ -289,11 +289,12 @@ per-agent views. Access control goes in a layer *above* it in Phase 4 (decision 
 | Symbol | What | Why |
 |---|---|---|
 | [`OverwritePolicy`](../include/corvus/tool_registry.h#L15) | `{Error, Replace}`. | Makes replacing a tool an **explicit** choice. |
-| [`registerTool(tool, policy = Error)`](../include/corvus/tool_registry.h#L28) → [impl](../src/tool_registry.cpp#L39) | Throws `invalid_argument` on null, on a duplicate name under `Error`, or on a name outside `^[A-Za-z_][A-Za-z0-9_-]{0,63}$` ([`checkToolName`](../src/tool_registry.cpp#L18), since `feat/client-contract`). | **Anti-shadowing:** if a second tool could silently take the name `"read_file"`, a malicious MCP server could hijack every call meant for the trusted one. **Name check:** that pattern is what every target provider accepts (OpenAI allows no dots, Gemini needs a letter or `_` first, 64 is the lowest length limit), so a bad name fails at startup instead of as a 400 on every request. Every tool reaches the agent through the registry, so this covers `makeTool`, `typedTool` and subclasses. |
-| [`get(name)`](../include/corvus/tool_registry.h#L31) | The tool, or `nullptr`. | Returning null instead of throwing lets the loop turn "model asked for a tool that doesn't exist" into a normal error observation. |
-| [`has(name)`](../include/corvus/tool_registry.h#L32) | Membership test. | Convenience. |
-| [`all()`](../include/corvus/tool_registry.h#L34) | A snapshot `vector` of all tools, sorted by name. | A copy so callers iterate without holding the lock. Sorted because the backing store is `std::map`, which makes the tool-spec order sent to the model **deterministic** (reproducible tests, stable prompts). |
-| [`size()`](../include/corvus/tool_registry.h#L35) | Count. | Convenience. |
+| [`registerTool(tool, policy = Error)`](../include/corvus/tool_registry.h#L28) → [impl](../src/tool_registry.cpp#L51) | Throws `invalid_argument` on null, on a duplicate name under `Error`, or on a name outside `^[A-Za-z_][A-Za-z0-9_-]{0,63}$` ([`checkToolName`](../src/tool_registry.cpp#L18), since `feat/client-contract`). | **Anti-shadowing:** if a second tool could silently take the name `"read_file"`, a malicious MCP server could hijack every call meant for the trusted one. **Name check:** that pattern is what every target provider accepts (OpenAI allows no dots, Gemini needs a letter or `_` first, 64 is the lowest length limit), so a bad name fails at startup instead of as a 400 on every request. Every tool reaches the agent through the registry, so this covers `makeTool`, `typedTool` and subclasses. |
+| [`registerTools(tools)`](../include/corvus/tool_registry.h#L33) → [impl](../src/tool_registry.cpp#L62) | Adds every tool or none. Same checks as above; a tool object that is already registered is skipped. Builds the new map aside and swaps it in under the lock. | `build()` uses it, so a failed build can't leave tools in a registry other agents share (added in `fix/loop-safety`). |
+| [`get(name)`](../include/corvus/tool_registry.h#L36) | The tool, or `nullptr`. | Returning null instead of throwing lets the loop turn "model asked for a tool that doesn't exist" into a normal error observation. |
+| [`has(name)`](../include/corvus/tool_registry.h#L37) | Membership test. | Convenience. |
+| [`all()`](../include/corvus/tool_registry.h#L39) | A snapshot `vector` of all tools, sorted by name. | A copy so callers iterate without holding the lock. Sorted because the backing store is `std::map`, which makes the tool-spec order sent to the model **deterministic** (reproducible tests, stable prompts). |
+| [`size()`](../include/corvus/tool_registry.h#L40) | Count. | Convenience. |
 
 **Invariants**
 - Every member locks the one `mutex_`, so all calls are thread-safe.
@@ -303,8 +304,8 @@ per-agent views. Access control goes in a layer *above* it in Phase 4 (decision 
 - MCP tools (Phase 3) are named `<server>__<tool>`; names over 64 characters must be shortened by
   the MCP adapter before registering. *Known gap → Phase 3.*
 
-**Tests that pin it:** `test_registry.cpp` (all 6 cases), plus "repeated build() with a shared
-registry keeps anti-shadowing".
+**Tests that pin it:** `test_registry.cpp` (all 7 cases), plus "repeated build() with a shared
+registry keeps anti-shadowing" and "a failed build() leaves a shared registry unchanged".
 
 ---
 
@@ -485,7 +486,7 @@ Certificate and hostname verification are on by default in the pinned cpp-httpli
 redirects are off by default too; both were re-checked against the library source when it was
 bumped from v0.18.3. httplib ≥ 0.51 requires OpenSSL ≥ 3.0 for TLS.
 
-### `include/corvus/mock_http_transport.h` · 115 lines
+### `include/corvus/mock_http_transport.h` · 123 lines
 
 **Role.** The scripted fake for `HttpTransport`. Header-only, since only tests use it.
 
@@ -510,7 +511,7 @@ Concretely, the mock mirrors:
 
 **Sharp edge:** not thread-safe. Drive it from the test thread. *Intended.*
 
-### `tests/test_transport_contract.cpp` · 311 lines, 19 cases
+### `tests/test_transport_contract.cpp` · 335 lines, 20 cases
 
 Pins both transports to one contract. Mock tests cover FIFO order, request recording, an empty queue
 (an error, not a throw), streaming order, collapse-to-body, non-2xx handling, receiver abort, and
@@ -533,7 +534,7 @@ directly when you need them.
 
 ## Part 6 — The loop
 
-### `include/corvus/agent.h` + `src/agent.cpp` · 160 + 469 lines
+### `include/corvus/agent.h` + `src/agent.cpp` · 169 + 477 lines
 
 **Role.** The reasoning loop that ties model, tools, and memory together. This is the one unit that
 knows about all the others. Since `feat/loop-guards` it also keeps the run bounded and controllable
@@ -549,12 +550,12 @@ whatever the model sends back ([spec](specs/2026-11-21-loop-guards-design.md)).
 | [`ToolDecision`](../include/corvus/agent.h#L54) | `allow()` / `deny(reason)`. | A gate's verdict. The reason goes to the model verbatim, so it must not hold secrets. |
 | [`SimpleToolGate` / `ToolGate`](../include/corvus/agent.h#L69) | `ToolDecision(const ToolCall&)` and the cancel-aware `ToolDecision(const ToolCall&, const CancelToken&)`. | Developer code that can veto a call before it runs (geofence, confirmation, human approval). The cancel-aware form lets a blocking gate stop waiting when the run is cancelled. Optional: no gate = allow all. |
 | [`AgentLimits`](../include/corvus/agent.h#L76) | `maxIterations` (10), `maxToolCallsPerTurn` (16), `maxToolCallsPerRun` (64), `maxObservationBytes` (64 KiB). | Bounds on one run, on by default. Grouped so the constructor doesn't grow a parameter per limit. |
-| [`Agent`](../include/corvus/agent.h#L99) | A **handle** to shared `State`. | Copying an `Agent` gives a second handle to the *same* agent and conversation, not a clone. |
-| [`Agent(...)` constructors](../include/corvus/agent.h#L106) | The original 5-argument form (default limits apart from `maxIterations`) and `(…, AgentLimits, ToolGate = nullptr, std::string systemPrompt = "")`. | Trust their inputs; `AgentBuilder` does the validation. The old form stays so direct constructor users keep compiling. |
-| [`run(task, callbacks)`](../include/corvus/agent.h#L118) → [impl](../src/agent.cpp#L213) | Blocking; runs on the caller's thread with a never-fired token. A failed model call throws `LLMError` (any kind but `Cancelled`); other exceptions from the client or a callback pass through unchanged. The failed exchange is not stored, so the same task can be run again. | Simplest usage. The caller decides what a failure means (e.g. `Auth` → check the key). |
-| [`runAsync(task, token, callbacks)`](../include/corvus/agent.h#L124) → [impl](../src/agent.cpp#L218) | Starts `runImpl` via `std::async(launch::async)`, returns the `future`; the same exceptions arrive at `future.get()`. | Non-blocking for ROS2/game threads. |
-| [`run(blocks, …)` / `runAsync(blocks, …)`](../include/corvus/agent.h#L135) → [impl](../src/agent.cpp#L229) | Same, for a multi-part task (`{imageBlock(…), textBlock(…)}`): one user message with `blocks`. [`blockTask`](../src/agent.cpp#L162) validates first and throws `std::invalid_argument` (empty list, image without data, media type outside jpeg/png/gif/webp) before anything is stored; for `runAsync` validation runs on the worker, so it surfaces at `future.get()`. | Bad input fails fast with a clear message instead of a provider 400 after a network round-trip. String overloads don't route through blocks, so text behavior is unchanged. |
-| [`State`](../include/corvus/agent.h#L142) | llm, registry, memory, strategy, `limits`, `gate`, `systemPrompt`, `atomic<bool> running`. | Kept in a `shared_ptr` so an in-flight run can own it. |
+| [`Agent`](../include/corvus/agent.h#L100) | A **handle** to shared `State`. | Copying an `Agent` gives a second handle to the *same* agent and conversation, not a clone. |
+| [`Agent(...)` constructors](../include/corvus/agent.h#L107) | The original 5-argument form (default limits apart from `maxIterations`) and `(…, AgentLimits, ToolGate = nullptr, std::string systemPrompt = "")`. | Trust their inputs; `AgentBuilder` does the validation. The old form stays so direct constructor users keep compiling. |
+| [`run(task, callbacks)`](../include/corvus/agent.h#L123) → [impl](../src/agent.cpp#L213) | Blocking; runs on the caller's thread with a never-fired token. A failed model call throws `LLMError` (any kind but `Cancelled`); other exceptions from the client or a callback pass through unchanged. The failed exchange is not stored. If it was the run's first, the same task can be run again; if not, the task and finished exchanges are stored, so ask the model to continue instead. | Simplest usage. The caller decides what a failure means (e.g. `Auth` → check the key). |
+| [`runAsync(task, token, callbacks)`](../include/corvus/agent.h#L132) → [impl](../src/agent.cpp#L218) | Starts `runImpl` via `std::async(launch::async)`, returns the `future`; the same exceptions arrive at `future.get()`. `[[nodiscard]]`: the future's destructor blocks until the run has finished. | Non-blocking for ROS2/game threads, as long as the future is kept. |
+| [`run(blocks, …)` / `runAsync(blocks, …)`](../include/corvus/agent.h#L143) → [impl](../src/agent.cpp#L229) | Same, for a multi-part task (`{imageBlock(…), textBlock(…)}`): one user message with `blocks`. [`blockTask`](../src/agent.cpp#L162) validates first and throws `std::invalid_argument` (empty list, image without data, media type outside jpeg/png/gif/webp) before anything is stored; for `runAsync` validation runs on the worker, so it surfaces at `future.get()`. | Bad input fails fast with a clear message instead of a provider 400 after a network round-trip. String overloads don't route through blocks, so text behavior is unchanged. |
+| [`State`](../include/corvus/agent.h#L151) | llm, registry, memory, strategy, `limits`, `gate`, `systemPrompt`, `atomic<bool> running`. | Kept in a `shared_ptr` so an in-flight run can own it. |
 
 **Why `runAsync` copies everything into the lambda.** The lambda
 [captures `state`, `task`, `token`, `callbacks` by value](../src/agent.cpp#L224). The run therefore
@@ -593,42 +594,45 @@ and nothing dangles. Capturing `this` would crash in exactly that case.
       any other exception → rethrown to the caller. Both drop `pending`.
    4. **Cancelled during the call?** ([L327](../src/agent.cpp#L327)) → the response is dropped (not
       stored, no tool runs), `end = Cancelled`. Cancel means "stop acting".
-   5. **Stopped for another reason** (`stopReason` not `Complete`, [L335](../src/agent.cpp#L335)) →
-      run **none** of its tools (a cut-off call may be half-written), commit the turn (with the
-      task, on the first call) only if it has no tool calls and isn't empty (so "continue" works), set `end` from the reason, return
+   5. **Stopped for another reason** (`stopReason` not `Complete`, [L337](../src/agent.cpp#L337)) →
+      run **none** of its tools (a cut-off call may be half-written). Commit the turn (with the
+      task, on the first call) only for `MaxTokens`, and only if it has no tool calls and isn't
+      empty, so "continue" works. A refused or filtered exchange is dropped: sent again with every
+      later request, it could get those refused too. Set `end` from the reason, return
       `completed = false`. `output` = the response text, else the best answer so far, else the
       `stopMarker`.
-   6. **No tool calls → done** ([L356](../src/agent.cpp#L356)): add the assistant answer (with the
+   6. **No tool calls → done** ([L359](../src/agent.cpp#L359)): add the assistant answer (with the
       response's `providerContent`) to `pending` and commit; return `completed = true`,
       `end = Answered`.
    7. **Otherwise add the assistant turn *with* its `toolCalls`** to `pending`, even if its text is empty
-      ([L372](../src/agent.cpp#L372)) and its `providerContent`. Providers reject a tool result
+      ([L375](../src/agent.cpp#L375)) and its `providerContent`. Providers reject a tool result
       whose request is missing from history. Non-empty text is kept as "best answer so far".
-   8. **For each tool call** ([L388](../src/agent.cpp#L388)), in request order: `onToolCall`, then
+   8. **For each tool call** ([L391](../src/agent.cpp#L391)), in request order: `onToolCall`, then
       the checks in this fixed order:
       - the run was cancelled (during an earlier tool or the gate) → `skipped: run cancelled`
-        ([L395](../src/agent.cpp#L395)); a tool already running is never interrupted;
+        ([L398](../src/agent.cpp#L398)); a tool already running is never interrupted;
       - beyond `maxToolCallsPerTurn` in this response → `skipped: per-turn tool call limit (N) reached`;
       - the run already processed `maxToolCallsPerRun` calls → `skipped: per-run tool call limit (N) reached`;
       - otherwise the call counts against the run budget, and: tool missing →
-        `unknown tool '…'` ([L412](../src/agent.cpp#L412)); gate denies → `denied[: reason]`
-        ([L416](../src/agent.cpp#L416)); else build a `ToolContext` (with the run's cancel token)
-        and `execute` it through `runTool`, which turns a thrown exception into an error result.
+        `unknown tool '…'` ([L415](../src/agent.cpp#L415)); gate denies → `denied[: reason]`
+        ([L419](../src/agent.cpp#L419)); cancelled while the gate was
+        deciding → `skipped: run cancelled` ([L424](../src/agent.cpp#L424)); else build a
+        `ToolContext` (with the run's cancel token) and `execute` it through `runTool`, which turns a thrown exception into an error result.
 
       All of these are `FatalError` results. Then `renderObservation` → `capObservation`
-      ([L433](../src/agent.cpp#L433)) → `onToolResult` → add to `pending` a `tool` turn carrying
-      `toolCallId = call.id` ([L444](../src/agent.cpp#L444)). **Every requested call gets exactly
+      ([L441](../src/agent.cpp#L441)) → `onToolResult` → add to `pending` a `tool` turn carrying
+      `toolCallId = call.id` ([L452](../src/agent.cpp#L452)). **Every requested call gets exactly
       one paired result**, skipped and denied ones included: providers reject an unanswered call.
-   9. **Commit** the exchange ([L451](../src/agent.cpp#L451)),
+   9. **Commit** the exchange ([L459](../src/agent.cpp#L459)),
       even if the run was cancelled during the tools: those tools may have acted on the world, and
       a model that forgot that could repeat them. If a callback threw before this point, nothing
       from the exchange is stored.
-   10. **Cancelled during the tools?** ([L455](../src/agent.cpp#L455)) → `end = Cancelled` now,
+   10. **Cancelled during the tools?** ([L463](../src/agent.cpp#L463)) → `end = Cancelled` now,
       without asking the model again.
 5. **Cap reached** (the loop guard against runaway models): `completed = false`, and `output` is the
    last assistant text, or `"[stopped: reached maxIterations]"` if there was none, and
    `end = MaxIterations`. Every finished exchange is already in memory
-   ([L464](../src/agent.cpp#L464)). An exhausted per-run budget does **not** end the run: later
+   ([L472](../src/agent.cpp#L472)). An exhausted per-run budget does **not** end the run: later
    calls are skipped with a message telling the model why, so it can still answer.
 
 ```mermaid
@@ -642,7 +646,7 @@ flowchart TD
     E -- no --> F["onStep; llm.complete([system] + memory + pending)"]
     F -- "throws LLMError (not Cancelled)<br/>or anything else" --> T["rethrow; pending dropped"]
     F --> F2{"cancelled, or stopReason<br/>not Complete?"}
-    F2 -- yes --> W["run no tools; commit a text-only turn<br/>completed=false, end says why"]
+    F2 -- yes --> W["run no tools; commit only a cut-off text turn<br/>completed=false, end says why"]
     F2 -- no --> G{tool calls?}
     G -- no --> X["pending += answer; commit<br/>completed=true"]
     G -- yes --> H["pending += assistant turn + toolCalls"]
@@ -681,6 +685,9 @@ flowchart TD
 | Callbacks from `runAsync` run on the worker thread. | Intended; make them thread-safe. The same applies to a tool gate shared between agents. |
 | A deny reason is shown to the model verbatim. | Intended; don't put secrets in it (a throwing gate's exception text, by contrast, is never shown) |
 | After a cancel, the remaining calls of the current turn are still processed; the cancel takes effect at the next iteration. | **Fixed in `feat/client-contract`** (checked before each call and right after the model returns) |
+| A tool ran if the gate said "allow" after the run was cancelled. | **Fixed in `fix/loop-safety`** (cancel is checked again after the gate) |
+| Destroying the future from `runAsync` waits for the run to finish. | Known limit of `std::async`; `[[nodiscard]]` catches the ignored result, and cancelling first shortens the wait. Own threads are a parked decision ([CLAUDE.md](../CLAUDE.md), item 6) |
+| If the model refuses after some tools have run, the task and those exchanges stay in memory. | Intended: the tools acted. Later requests may still be refused; the caller can `clear()` |
 | `withToolGate(nullptr)` is ambiguous between the two overloads. | Intended; to clear a gate, don't set one (or pass `ToolGate{}`) |
 
 **Tests that pin it** (`test_exchange_commits.cpp`, 26 cases): `LLMError` fields and `Usage`
@@ -692,15 +699,15 @@ tool call in memory has its result; `LLMError` through `run()` and `future.get()
 the system prompt (first in every request, never in memory, still sent after `clear()`, absent when
 empty, replaced by a second call, before a user's own system message).
 
-**Tests that pin it** (`test_client_contract.cpp`, 9 cases): the request a client receives
-(memory, specs, the caller's `onToken`, a copy of the run's token), each stop reason (partial text
-kept, tool calls never run, empty turns not stored, best-answer fallback), cancel during the model
+**Tests that pin it** (`test_client_contract.cpp`, 11 cases): the request a client receives
+(memory, specs, the caller's `onToken`, a copy of the run's token), each stop reason (cut-off text
+kept, refused or filtered text dropped, tool calls never run, empty turns not stored, best-answer fallback), cancel during the model
 call and between tools (later calls skipped but paired), and `end` on every exit path.
 
-**Tests that pin it** (`test_loop_guards.cpp`, 18 cases): per-turn and per-run caps (paired
+**Tests that pin it** (`test_loop_guards.cpp`, 19 cases): per-turn and per-run caps (paired
 results, request order, budget spanning turns, unknown/denied calls counted), default limits,
 gate allow/deny/empty reason/fail-closed/replacement, gate invoked only for runnable calls,
-cancel-aware gate, one callback pair per requested call, observation cap (exact marker count,
+cancel-aware gate, cancel while a gate allows, one callback pair per requested call, observation cap (exact marker count,
 UTF-8 boundaries, marker-only, unchanged under cap, what memory stores), limit validation, and the
 original 5-argument constructor.
 
@@ -715,7 +722,7 @@ runAsync calls on one agent both complete".
 
 ---
 
-### `include/corvus/agent_builder.h` + `src/agent_builder.cpp` · 103 + 48 lines
+### `include/corvus/agent_builder.h` + `src/agent_builder.cpp` · 104 + 44 lines
 
 **Role.** The public face of the API: fluent construction with fail-fast validation.
 
@@ -725,7 +732,7 @@ runAsync calls on one agent both complete".
 | [`withSystemPrompt(prompt)`](../include/corvus/agent_builder.h#L45) | Store the prompt; a second call replaces the first; `""` means none. | Agent configuration, not conversation: the loop sends it first in every request and never stores it in memory, so `clear()` or trimming can't remove it, and an old saved conversation uses the current prompt (added in `feat/exchange-commits`). |
 | `withMaxToolCallsPerTurn` / `withMaxToolCallsPerRun` / `withMaxObservationBytes` ([L56](../include/corvus/agent_builder.h#L56)) | Override one `AgentLimits` field. | Limits are on by default; these tighten or raise them. |
 | [`withToolGate(ToolGate)`](../include/corvus/agent_builder.h#L70) / [`withToolGate(SimpleToolGate)`](../include/corvus/agent_builder.h#L74) | Set the optional gate; the simple form is wrapped into the cancel-aware one. A second call replaces the first. | The gate is agent config, not a per-run callback: a safety check passed per run is one forgotten argument away from not running. Overloads resolve by lambda arity, like `makeTool`. |
-| [`build()`](../include/corvus/agent_builder.h#L90) → [impl](../src/agent_builder.cpp#L7) | Validate, fill defaults, register tools, construct. | One place where bad configuration is caught, with a clear message, *before* anything runs. |
+| [`build()`](../include/corvus/agent_builder.h#L91) → [impl](../src/agent_builder.cpp#L7) | Validate, fill defaults, register tools, construct. | One place where bad configuration is caught, with a clear message, *before* anything runs. |
 
 **`build()` in order**
 1. No model → `runtime_error("withModel() is required…")`.
@@ -734,8 +741,9 @@ runAsync calls on one agent both complete".
    `maxObservationBytes`) → `runtime_error` naming the limit.
 4. Memory and registry default to **fresh local objects** when unset; they are never written back
    to the builder.
-5. Register each `withTool` tool. If the registry already holds *that exact tool object*, skip it;
-   a *different* tool under the same name still throws `invalid_argument` (anti-shadowing).
+5. Register the `withTool` tools with `registerTools`, all or none. If the registry already holds
+   *that exact tool object*, it is skipped; a *different* tool under the same name still throws
+   `invalid_argument` (anti-shadowing) and leaves the registry unchanged.
 6. Construct the `Agent` with the limits, gate and system prompt. Defaults: `ToolCalling`, the
    `AgentLimits` defaults, no gate, no system prompt.
 
@@ -752,7 +760,8 @@ the builder, and a second `build()` re-registered the same tools into it, which 
 
 **Tests that pin it:** "build() validates its inputs", "build() twice on one builder yields
 independent agents", "default memory is not shared between agents from one builder", "repeated
-build() with a shared registry keeps anti-shadowing", and in `test_loop_guards.cpp` "build()
+build() with a shared registry keeps anti-shadowing", "a failed build() leaves a shared registry
+unchanged", and in `test_loop_guards.cpp` "build()
 rejects limits below 1", "default limits are on: 20 calls in one turn run only 16", "a second
 withToolGate replaces the first".
 
@@ -891,21 +900,21 @@ with the version in a comment. A tag can be moved to different code; a SHA can't
 | `install.ps1`, `skills-lock.json` | Maintainer's local AI-assistant tooling. | No; not part of the library. |
 | `ai-agent orchestration architecture.html` | The original long-form vision document. | Background reading only; the specs supersede it. |
 
-### Test suite map (132 cases)
+### Test suite map (138 cases)
 
 | File | Cases | What it pins |
 |---|---|---|
-| `test_agent.cpp` | 16 | Loop behavior, transcript shape, builder validation and independence, MockLLM ids, async/cancel/overlap/lifetime |
-| `test_loop_guards.cpp` | 18 | Per-turn/per-run caps, tool gate (deny, fail closed, cancel-aware), callbacks per call, observation cap (UTF-8 safe), limit validation, constructor compatibility (see Part 6) |
-| `test_client_contract.cpp` | 9 | `LLMRequest` contents, stop reasons (no tools run, what's stored, output), cancel after the model call and between tools, `RunEnd` on every path |
+| `test_agent.cpp` | 17 | Loop behavior, transcript shape, builder validation and independence, MockLLM ids, async/cancel/overlap/lifetime |
+| `test_loop_guards.cpp` | 19 | Per-turn/per-run caps, tool gate (deny, fail closed, cancel-aware), callbacks per call, observation cap (UTF-8 safe), limit validation, constructor compatibility (see Part 6) |
+| `test_client_contract.cpp` | 11 | `LLMRequest` contents, stop reasons (no tools run, what's stored, output), cancel after the model call and between tools, `RunEnd` on every path |
 | `test_exchange_commits.cpp` | 26 | `LLMError`, `Usage`, `MockLLM::fail`/`requests`, whole-exchange commits on every exit path (every call paired), errors through `run()`/`future.get()`, throwing tools, system prompt (see Part 6) |
 | `test_memory.cpp` | 4 | `appendAll`: order, empty batch, default for append-only subclasses, no half batch seen by a reader thread |
 | `test_message_content.cpp` | 10 | Block constructors, `textOf`, block tasks stored in order (binary-safe), validation before anything is stored (`run` and `runAsync`), `providerContent` stored on tool-call and final turns, `MockLLM::respond` ids |
-| `test_registry.cpp` | 6 | Register/find/list, duplicate rejection, `Replace`, null rejection, tool-name rule |
+| `test_registry.cpp` | 7 | Register/find/list, all-or-none `registerTools`, duplicate rejection, `Replace`, null rejection, tool-name rule |
 | `test_schema.cpp` | 7 | Schema JSON shape and escaping, both `makeTool` forms, never-throw |
 | `test_args.cpp` | 6 | `Args` parsing, null-as-absent, strict getters, integer rules |
 | `test_typed_tool.cpp` | 10 | Schema derivation, binding, optional/defaults, range checks, both `run` forms, build-time errors, agent loop |
-| `test_transport_contract.cpp` | 19 | Mock/real transport contract and input guards (see Part 5) |
+| `test_transport_contract.cpp` | 20 | Mock/real transport contract and input guards (see Part 5) |
 | `test_version.cpp` | 1 | Header version macros equal the CMake version |
 
 ### Recipes
@@ -994,7 +1003,7 @@ one message at a time) so the request prefix stays cacheable.
 |---|---|---|
 | Cancel not passed into `llm->complete()` | [agent.cpp L298](../src/agent.cpp#L298) | **Fixed in `feat/client-contract`** (`LLMRequest::cancel`; socket abort arrives with the first real client) |
 | Retryable treated as fatal | [agent.cpp L36](../src/agent.cpp#L36) | Known gap → `feat/retries-backoff` |
-| `ToolContext::deadline` never set | [agent.cpp L422](../src/agent.cpp#L422) | Known gap → `feat/per-tool-timeout` |
+| `ToolContext::deadline` never set | [agent.cpp L430](../src/agent.cpp#L430) | Known gap → `feat/per-tool-timeout` |
 | Memory unbounded | [memory.h L36](../include/corvus/memory.h#L36) | Known gap → `feat/memory-trim-backstop` |
 | Memory writes not atomic per exchange | [agent.cpp L265](../src/agent.cpp#L265) | **Fixed in `feat/exchange-commits`** (`pending` + `Memory::appendAll`) |
 | No system prompt | [agent_builder.h L45](../include/corvus/agent_builder.h#L45) | **Fixed in `feat/exchange-commits`** (`withSystemPrompt`, never stored in memory) |
@@ -1003,22 +1012,25 @@ one message at a time) so the request prefix stays cacheable.
 | A failed commit or throwing callback can't undo tools that already ran | [agent.cpp L267](../src/agent.cpp#L267) | Known limit |
 | No factories for `Timeout`/`Cancelled` results | [types.h L138](../include/corvus/types.h#L138) | Known gap → `feat/per-tool-timeout` |
 | Schema is flat only (so are typed tools) | [schema.h L14](../include/corvus/schema.h#L14) | Known gap (open decision 4) |
-| Tool calls in one turn run sequentially | [agent.cpp L388](../src/agent.cpp#L388) | Known gap → Phase 4 |
+| Tool calls in one turn run sequentially | [agent.cpp L391](../src/agent.cpp#L391) | Known gap → Phase 4 |
 | MockLLM doesn't record requests | [mock_llm.h L48](../include/corvus/mock_llm.h#L48) | **Fixed in `feat/exchange-commits`** (`requests()`) |
 | MockLLM empty queue returns sentinel text | [mock_llm.cpp L59](../src/mock_llm.cpp#L59) | Intended |
 | Cancel returns `"[cancelled]"`, not best-so-far | [agent.cpp L287](../src/agent.cpp#L287) | Intended for now |
 | No client renders image blocks or `providerContent` yet (only `MockLLM` exists) | [llm_client.h L117](../include/corvus/llm_client.h#L117) | Known gap → `feat/anthropic-client` and later clients |
 | Changing a message's portable fields without clearing its `providerContent` sends the old version | [types.h L65](../include/corvus/types.h#L65) | Intended (documented rule; memory policies apply it) |
 | Transport headers not in `corvus.h` | [corvus.h](../include/corvus/corvus.h) | Intended |
-| No cap on tool calls per turn/run or on observation size | [agent.cpp L388](../src/agent.cpp#L388) | **Fixed in PR #10** (`AgentLimits`, on by default) |
-| No way to deny a tool call before it runs (`onToolCall` only observes) | [agent.cpp L416](../src/agent.cpp#L416) | **Fixed in PR #10** (`withToolGate`, fails closed) |
-| Cancel takes effect only at the next iteration; remaining calls of the turn still run | [agent.cpp L395](../src/agent.cpp#L395) | **Fixed in `feat/client-contract`** (checked after the model call and before each tool) |
-| Cut-off / refused / filtered answers reported as complete; a half-written tool call would run | [agent.cpp L335](../src/agent.cpp#L335) | **Fixed in `feat/client-contract`** (`StopReason`, `RunResult::end`) |
+| No cap on tool calls per turn/run or on observation size | [agent.cpp L391](../src/agent.cpp#L391) | **Fixed in PR #10** (`AgentLimits`, on by default) |
+| No way to deny a tool call before it runs (`onToolCall` only observes) | [agent.cpp L419](../src/agent.cpp#L419) | **Fixed in PR #10** (`withToolGate`, fails closed) |
+| Cancel takes effect only at the next iteration; remaining calls of the turn still run | [agent.cpp L398](../src/agent.cpp#L398) | **Fixed in `feat/client-contract`** (checked after the model call and before each tool) |
+| Cut-off / refused / filtered answers reported as complete; a half-written tool call would run | [agent.cpp L337](../src/agent.cpp#L337) | **Fixed in `feat/client-contract`** (`StopReason`, `RunResult::end`) |
 | Any string accepted as a tool name (provider 400 on every request) | [tool_registry.cpp L18](../src/tool_registry.cpp#L18) | **Fixed in `feat/client-contract`** |
 | Plain `http://` accepted for any host, so auth headers could go out in cleartext | [httplib_transport.cpp](../src/httplib_transport.cpp#L81) | Known gap → first client PR (keys arrive there) |
 | `readTimeout` is per read, with no total deadline; streamed 2xx bodies aren't size-capped here | [http_transport.h L24](../include/corvus/http_transport.h#L24) | Known gap → first client PR (httplib's `set_max_timeout` + an SSE accumulation cap) |
 | Header guard was CR/LF-only; URL path unchecked; errors echoed raw URL | [httplib_transport.cpp](../src/httplib_transport.cpp#L29) | **Fixed in PR #7** |
 | Dependencies pinned by movable git tag; cpp-httplib v0.18.3 in range of published advisories | [CMakeLists.txt](../CMakeLists.txt#L30) | **Fixed in PR #7** (v0.65.0, SHA-256 pins) |
+| A tool could run after a cancel, if the gate then allowed it | [agent.cpp L424](../src/agent.cpp#L424) | **Fixed in `fix/loop-safety`** |
+| A refused answer stayed in memory and could get later requests refused | [agent.cpp L337](../src/agent.cpp#L337) | **Fixed in `fix/loop-safety`** |
+| A failed `build()` left some tools in a shared registry | [agent_builder.cpp L39](../src/agent_builder.cpp#L39) | **Fixed in `fix/loop-safety`** |
 | `build()` twice threw on duplicate tools | [agent_builder.cpp](../src/agent_builder.cpp#L7) | **Fixed in PR #2** |
 | MockLLM ids could repeat | [mock_llm.cpp](../src/mock_llm.cpp) | **Fixed in PR #2** |
 | Strategy error promised ReAct "in Phase 1" | [agent_builder.cpp](../src/agent_builder.cpp#L7) | **Fixed in PR #2** |
@@ -1037,5 +1049,5 @@ one message at a time) so the request prefix stays cacheable.
 | Adapter | [`FunctionTool`](../include/corvus/tool.h#L49) (a `std::function` adapted to `Tool`) |
 | Seam + Test Double | [`MockLLM`](../include/corvus/mock_llm.h#L20), [`MockHttpTransport`](../include/corvus/mock_http_transport.h#L18) |
 | RAII guard | [`RunningGuard`](../src/agent.cpp#L16) |
-| Handle / shared state | [`Agent::State`](../include/corvus/agent.h#L142) |
+| Handle / shared state | [`Agent::State`](../include/corvus/agent.h#L151) |
 | Factory function | [`inMemory()`](../include/corvus/memory.h#L51), [`defaultHttpTransport()`](../include/corvus/http_transport.h#L64), [`makeTool`](../include/corvus/tool.h#L86) |

@@ -476,7 +476,7 @@ This is the first of three fix branches; the transport and the build follow.
 
 ## Era 17 — Transport fixes (December 30, 2026)
 
-**Commit:** *(added after merge)*.
+**Commit:** `7fb5d50` ([PR #15](https://github.com/Ambar-Gupta22/corvus/pull/15)).
 
 **Goal.** The second of the three fix branches: problems in the network layer that a mock can't show.
 

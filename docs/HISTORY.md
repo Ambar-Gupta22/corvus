@@ -446,7 +446,7 @@ separately.
 
 ## Era 16 — Loop safety fixes (December 30, 2026)
 
-**Commit:** *(added after merge)*.
+**Commit:** `402a93f` ([PR #14](https://github.com/Ambar-Gupta22/corvus/pull/14)).
 
 **Goal.** A code review before the first real client found problems in code that is already merged.
 This is the first of three fix branches; the transport and the build follow.

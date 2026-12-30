@@ -32,15 +32,11 @@ Agent AgentBuilder::build() {
     ToolRegistryPtr registry = registry_ ? registry_ : std::make_shared<ToolRegistry>();
 
     // Register any tools added via withTool(), whether or not an explicit
-    // registry was supplied. Re-registering the identical tool object (a
-    // repeated build() on a shared registry) is a no-op; a different tool
-    // under the same name still throws (anti-shadowing).
-    for (const auto& tool : tools_) {
-        if (tool && registry->get(tool->name()) == tool) {
-            continue;
-        }
-        registry->registerTool(tool);
-    }
+    // registry was supplied. All or nothing: a failed build() must not leave
+    // tools in a registry other agents share. Re-registering the identical
+    // tool object (a repeated build() on a shared registry) is a no-op; a
+    // different tool under the same name still throws (anti-shadowing).
+    registry->registerTools(tools_);
 
     return Agent(llm_, registry, memory, strategy_, limits_, gate_, systemPrompt_);
 }

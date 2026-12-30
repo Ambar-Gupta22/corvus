@@ -24,6 +24,8 @@
 
 *Revised 2026-12-14: the `LLMError` and `Usage` types of step 1, all of steps 5 and 6, and their tests in step 7 moved to `feat/exchange-commits` ([spec](../specs/2026-12-14-exchange-commits-design.md)), which merges first. This PR also gains localhost tests for the real transport (cloud spec, Testing).*
 
+*Revised 2026-12-30: replaced by the [Anthropic client spec](../specs/2026-12-30-anthropic-client-design.md), which gets its own plan. The steps below are kept as a record.*
+
 **Goal:** first real backend + the error/usage contract everything downstream branches on.
 
 1. **`include/corvus/llm_client.h` additions** — `LLMError` (kind, httpStatus, message), `Usage`, `LLMResponse.usage`, `ClientOptions`, new factory overloads. Keep existing signatures intact.

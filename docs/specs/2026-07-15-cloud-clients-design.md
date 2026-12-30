@@ -1,6 +1,6 @@
 # Cloud client subsystem — design spec
 
-**Date:** 2026-07-15 · **Revised:** 2026-10-08 (aligned with memory design v2 — system prompt via builder, atomic exchange commits, consecutive-turn merging, prompt caching, cache-aware usage) · 2026-12-08 (message content: blocks + provider content) · 2026-12-09 (client contract: `LLMRequest`, `StopReason`, OpenAI on the Responses API, generic OpenAI-compatible client) · 2026-12-14 (`feat/exchange-commits` split out, `LLMError` additions; see Revision log)
+**Date:** 2026-07-15 · **Revised:** 2026-10-08 (aligned with memory design v2 — system prompt via builder, atomic exchange commits, consecutive-turn merging, prompt caching, cache-aware usage) · 2026-12-08 (message content: blocks + provider content) · 2026-12-09 (client contract: `LLMRequest`, `StopReason`, OpenAI on the Responses API, generic OpenAI-compatible client) · 2026-12-14 (`feat/exchange-commits` split out, `LLMError` additions) · 2026-12-30 (Anthropic client has its own spec; see Revision log)
 **Scope:** Phase 1 branches 1–4 + 11 — `feat/http-transport`, `feat/anthropic-client`, `feat/openai-client`, `feat/retries-backoff`, `feat/usage-cost` — plus `feat/openai-compatible-client` (added 2026-12-09).
 **Out of scope (separate specs):** per-tool timeout, SqliteMemory, memory trim/backstop, arg validation, Calculator, ToolGuard/HttpRequest.
 
@@ -149,6 +149,8 @@ Every client shares one internal shape: build request JSON from the `LLMRequest`
 
 ### AnthropicClient — `POST {base}/v1/messages`
 
+*Revised 2026-12-30: the [Anthropic client spec](2026-12-30-anthropic-client-design.md) is now the source of truth for this section and for `ClientOptions`. Where the two differ, that one wins; its last table lists the differences.*
+
 - Headers: `x-api-key`, `anthropic-version: 2023-06-01`, `content-type: application/json`.
 - Request: a leading `role == "system"` message becomes the top-level `system` parameter. `Message.toolCalls` → assistant `tool_use` content blocks; `role == "tool"` messages → a user turn containing a `tool_result` block carrying `toolCallId`. `ToolSpec` → `tools[]` entries with `input_schema` parsed from `parametersJson`. `max_tokens` (required by the API) comes from options. *Revised 2026-12-09:* the 4096 default is too low now that thinking counts toward it (answers get cut off); `feat/anthropic-client` sets a higher default from the target models' limits.
 - **Stop reason:** `max_tokens` and `model_context_window_exceeded` → `MaxTokens`, `refusal` → `Refusal`, everything else → `Complete`.
@@ -255,3 +257,4 @@ Each PR: green 3-OS CI, tests included, squash-merged. Milestone when all merged
 - **2026-12-08:** pre-code revision for [message content](2026-12-05-message-content-design.md): "`Message` … no type changes" replaced by the provider-content and image handoff (Clients → Shared internals).
 - **2026-12-09:** pre-code revision for the [client contract](2026-12-08-client-contract-design.md): `complete(const LLMRequest&)` carries the cancel token (decision 2 no longer "signature unchanged"); `stopReason` added instead of omitted; OpenAI client moved from Chat Completions to the Responses API (decision 4 reversed, with reasons); new `OpenAICompatibleClient` section, factory and delivery row; tool-call id rule; Anthropic `max_tokens` default to be raised.
 - **2026-12-14:** pre-code revision for [exchange commits](2026-12-14-exchange-commits-design.md): the core half of PR 2 moved to its own branch; `LLMError` gained `Quota` (never retried), `providerCode` and `requestId`. The untested-transport gap is closed by localhost tests in `feat/anthropic-client`.
+- **2026-12-30:** pre-code revision for the [Anthropic client](2026-12-30-anthropic-client-design.md): always stream, API version `2026-10-21`, new `ClientOptions` (`streamToolArguments`, `readTimeout`, `totalTimeout`, `extraBodyJson`, `extraHeaders`; no `maxRetries` yet), automatic cache placement, thinking-only retry, transport time and size limits.

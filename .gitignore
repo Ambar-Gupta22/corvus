@@ -37,3 +37,5 @@ graphify-out/
 # Local AI-assistant tooling (vendored skills, not project source)
 .claude/skills/
 .agents/
+/install.ps1
+/skills-lock.json

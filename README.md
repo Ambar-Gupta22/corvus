@@ -320,7 +320,7 @@ target_link_libraries(your_target PRIVATE corvus::corvus)
 
 Our tests are skipped automatically when corvus is used as a dependency. After `cmake --install`, `find_package(corvus)` works too. Pin a release tag once v0.1 ships; until then, `main` is kept green.
 
-**Requirements:** CMake ≥ 3.18 and a C++17 compiler (GCC ≥ 9, Clang ≥ 10, MSVC 2019+). Dependencies are fetched automatically. OpenSSL is optional: with it you get HTTPS; without it corvus still builds, since offline and local use don't need it.
+**Requirements:** CMake ≥ 3.18 and a C++17 compiler (GCC ≥ 9, Clang ≥ 10, MSVC 2019+). Dependencies are fetched automatically. OpenSSL (3.0 or newer) is optional: with it you get HTTPS; without it corvus still builds, since offline and local use don't need it.
 
 ## Build from source
 
@@ -334,7 +334,8 @@ ctest --test-dir build -C Release --output-on-failure
 |---|---|---|
 | `CORVUS_BUILD_TESTS` | ON when top-level | Build the test suite |
 | `CORVUS_BUILD_EXAMPLES` | OFF | Build `mock_quickstart` |
-| `CORVUS_ENABLE_TLS` | ON | HTTPS via OpenSSL, if found |
+| `CORVUS_ENABLE_TLS` | ON | HTTPS via OpenSSL ≥ 3.0, if found |
+| `BUILD_SHARED_LIBS` | OFF | Build corvus as a shared library |
 
 ## Testing
 

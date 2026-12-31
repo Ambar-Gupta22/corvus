@@ -18,8 +18,9 @@ option(CORVUS_BUILD_EXAMPLES "Build the examples"        OFF)
 option(CORVUS_WITH_LLAMACPP  "Enable llama.cpp backend"  OFF)  # Phase 2
 option(CORVUS_ENABLE_TLS     "HTTPS in the default HTTP transport (needs OpenSSL)" ON)
 
-# Default to a Release build if the user didn't pick one.
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+# Default to a Release build if the user didn't pick one. Only for our own
+# builds: inside another project the build type is that project's choice.
+if(CORVUS_IS_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
@@ -35,21 +36,24 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 if(POLICY CMP0135)
   cmake_policy(SET CMP0135 NEW)  # extracted files get extraction-time mtimes
 endif()
+#
+# The names carry our prefix because FetchContent names are global and the first
+# declaration wins: a plain "nlohmann_json" would hand us the application's copy.
 include(FetchContent)
 FetchContent_Declare(
-  cpp_httplib
+  corvus_cpp_httplib
   URL           https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.65.0.tar.gz
   URL_HASH      SHA256=6fda8f23ff811a751c2b6e694fe2f1aa1625df53a317110329ef57a18f9fa5fb
   SOURCE_SUBDIR do-not-configure
 )
 FetchContent_Declare(
-  nlohmann_json
+  corvus_nlohmann_json
   # The project's release asset; this hash matches the one in its release notes.
   URL           https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
   URL_HASH      SHA256=d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d
   SOURCE_SUBDIR do-not-configure
 )
-FetchContent_MakeAvailable(cpp_httplib nlohmann_json)
+FetchContent_MakeAvailable(corvus_cpp_httplib corvus_nlohmann_json)
 
 # --- Library ---------------------------------------------------------------
 add_library(corvus
@@ -71,6 +75,12 @@ target_include_directories(corvus PUBLIC
   $<INSTALL_INTERFACE:include>
 )
 target_compile_features(corvus PUBLIC cxx_std_17)
+set_target_properties(corvus PROPERTIES
+  # Lets a static corvus go into a shared library (ROS2 component, engine plugin).
+  POSITION_INDEPENDENT_CODE ON
+  # Without this, BUILD_SHARED_LIBS on Windows makes a DLL nothing can link to.
+  WINDOWS_EXPORT_ALL_SYMBOLS ON
+)
 
 find_package(Threads REQUIRED)
 target_link_libraries(corvus PUBLIC Threads::Threads)
@@ -78,19 +88,19 @@ target_link_libraries(corvus PUBLIC Threads::Threads)
 # Third-party headers are PRIVATE: nothing in include/corvus/ exposes them.
 # cpp-httplib is compiled in exactly one TU (src/httplib_transport.cpp).
 target_include_directories(corvus PRIVATE
-  ${cpp_httplib_SOURCE_DIR}
-  ${nlohmann_json_SOURCE_DIR}/single_include
+  ${corvus_cpp_httplib_SOURCE_DIR}
+  ${corvus_nlohmann_json_SOURCE_DIR}/single_include
 )
 
 set(CORVUS_TLS_ENABLED OFF)
 if(CORVUS_ENABLE_TLS)
-  find_package(OpenSSL)
+  find_package(OpenSSL 3.0)  # cpp-httplib refuses to compile with older ones
   if(OPENSSL_FOUND)
     set(CORVUS_TLS_ENABLED ON)
     target_compile_definitions(corvus PRIVATE CORVUS_HAS_TLS)
     target_link_libraries(corvus PRIVATE OpenSSL::SSL OpenSSL::Crypto)
   else()
-    message(WARNING "OpenSSL not found — corvus builds without HTTPS; "
+    message(WARNING "OpenSSL 3.0 or newer not found — corvus builds without HTTPS; "
                     "https URLs will fail at runtime with a clear error. "
                     "Install OpenSSL or set -DCORVUS_ENABLE_TLS=OFF to silence this.")
   endif()

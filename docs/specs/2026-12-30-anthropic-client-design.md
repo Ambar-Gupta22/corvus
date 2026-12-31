@@ -1,14 +1,15 @@
 # Anthropic client — design spec
 
 **Date:** 2026-12-30
+**Revised:** 2026-12-31 (see the revision log at the end)
 **Status:** Draft, awaiting approval
 **Scope:** `feat/anthropic-client` — the first real backend. `corvus::anthropic(...)` stops being a
 stub and talks to Anthropic's Messages API: tool calls, images, streaming, cancel, token counts,
 prompt caching, typed errors. Also the transport hardening that was parked until a client sends a
 real secret.
 **Depends on:** `feat/http-transport` (#1), `feat/message-content` (#11), `feat/client-contract`
-(#12), `feat/exchange-commits` (#13), all merged; and `fix/loop-safety` and `fix/transport`, which
-fix problems in existing code that this client relies on and merge first.
+(#12), `feat/exchange-commits` (#13), and the fixes to existing code that this client relies on:
+`fix/loop-safety` (#14), `fix/transport` (#15) and `fix/build-packaging` (#17). All merged.
 **Out of scope:** retries on rate limits and server errors (`feat/retries-backoff`); usage totals and
 cost in `RunResult` (`feat/usage-cost`); trimming and the overflow backstop
 (`feat/memory-trim-backstop`); interrupting a silent server on cancel (`feat/per-tool-timeout`);
@@ -306,7 +307,6 @@ knowledge); reporting the error only (adding a tool could make every later run f
 - **Size limit.** `HttpRequest` gains `std::size_t maxResponseBytes = 64 MiB`. It covers streamed and
   non-streamed bodies; streamed ones have no limit today. The body of a streamed request that fails
   (non-2xx) is still cut at 256 KB and keeps its HTTP status.
-
 - **Headers survive a failure.** When a request fails after the response headers arrived (we closed
   the connection, it dropped, or a limit was reached), `HttpResponse::headers` still holds them.
   `status` stays 0. Today they are lost, and the provider's request id with them.
@@ -329,6 +329,10 @@ localhost test must fail if a library update changes this.
 - **Cancel waits for bytes.** On a completely silent connection it takes effect at the next byte or
   at `readTimeout`, so up to 2 minutes by default. `feat/per-tool-timeout` is the place for a fix that
   doesn't depend on the server.
+- **Uploads over 1 MB may wait up to a second.** For those, the transport first asks the server for
+  permission to send (`Expect: 100-continue`), and a server may ignore the question. Without asking,
+  an early 413 is lost when the server closes the connection during the upload, and the client would
+  report `Network` and not `ContextOverflow`.
 - **A slow upload can overrun `totalTimeout`.** cpp-httplib applies that limit to reading only. Each
   wait while sending is limited by `readTimeout`, and connecting by its own 10 s.
 - **Some models may accept a broken seal** without an error (Opus 5.5, Sonnet 5.5 and Haiku 5.5 are
@@ -364,8 +368,9 @@ Anthropic's documentation.
 - **`SseParser`:** all line endings, comments, several `data:` lines, an unfinished last event. Every
   script also runs one byte at a time with identical results.
 - **Request:** full JSON for text, tools, images, merging, both cache places and caching off; each
-  rule in decision 3, including a tool with the default `{}` schema, whitespace-only text, and ids that
-  need mapping or clash; `streamToolArguments` on and off; every refused option in decision 2; the same request built twice is byte-identical.
+  rule in decision 3, including a tool with the default `{}` schema, whitespace-only text, and ids
+  that need mapping or clash; `streamToolArguments` on and off; every refused option in decision 2;
+  the same request built twice is byte-identical.
 - **Reply:** text, two tool calls in one turn, thinking with its seal, token counts, every stop
   reason, unknown events, deltas and blocks, a cut-off reply, a throwing `onToken`. After
   `schema_enforcement_failed` no tool runs and memory is unchanged.
@@ -376,13 +381,15 @@ Anthropic's documentation.
   `ContextOverflow`, or on an `error` event.
 - **Whole agent:** the real `Agent` finishes a task with several tools through the real client.
 
-**2. A local server (`httplib::Server` on `127.0.0.1`, free port), every build and CI.** It tests the
+**2. A local server (`tests/local_server.h`, on `127.0.0.1`), every build and CI.** It tests the
 real transport: nothing listening, too slow, cut off mid-reply, cancel mid-stream, total time limit,
 size limit, a server that stays open after `message_stop` or `error`, the request id of a mid-reply
 error, and two threads sharing one client (also under TSan). Time limits are fractions of a second.
 
-The test program uses its own copy of cpp-httplib for the server. That is safe because
-`fix/transport` compiles the library's copy under a private namespace, so the two can't be mixed up.
+The server came with `fix/transport` and sends exactly the bytes a test gives it, so it can also
+misbehave on purpose. It serves one connection today; this branch extends it to serve several, for
+the retry in decision 7 and the shared-client test. An early 413 on a large upload is tested here
+through the whole client, and must arrive as `ContextOverflow`.
 
 **3. Ollama, by hand.** Its documentation lists support for this format at `/v1/messages`.
 `examples/anthropic_quickstart.cpp` takes a base URL and model, so it can run against a free local
@@ -390,8 +397,9 @@ model with `promptCaching` off and a dummy key. It can also save the raw reply t
 anyone with a key can record a real one. Only the reply is saved; the key is never written.
 
 **What this doesn't prove:** seals and caching are tested only against our own scripts, and TLS
-certificate errors aren't tested. The docs will say the client was checked against Anthropic's
-documentation, not the live API, and will mention Ollama only if that run was done.
+isn't tested at all, neither certificate errors nor a server that hangs up. The docs will say the
+client was checked against Anthropic's documentation, not the live API, and will mention Ollama only
+if that run was done.
 
 ## Acceptance
 
@@ -411,3 +419,10 @@ documentation, not the live API, and will mention Ollama only if that run was do
 | Image limits | client checks the provider's size limits | left to the provider: limits vary by platform and change |
 | Broken seal | drop all provider content, retry once | remove thinking only, retry once, remember it |
 | Streamed size | unlimited | 64 MiB |
+
+## Revision log
+
+- **2026-12-31, before any code:** the fix branches are merged (#14, #15, #17). The local test server
+  is now `tests/local_server.h` and not a second copy of cpp-httplib. The 1 MB limit for asking
+  before an upload is listed under known limits. The transcript, request, reply and error rules are
+  unchanged.

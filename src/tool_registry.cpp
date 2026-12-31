@@ -34,21 +34,51 @@ void checkToolName(const std::string& name) {
     }
 }
 
-}  // namespace
-
-void ToolRegistry::registerTool(ToolPtr tool, OverwritePolicy policy) {
+void checkNotNull(const ToolPtr& tool) {
     if (!tool) {
         throw std::invalid_argument("corvus: registerTool() received a null tool");
     }
+}
+
+[[noreturn]] void throwNameTaken(const std::string& name) {
+    throw std::invalid_argument("corvus: tool '" + name +
+                                "' is already registered — pass OverwritePolicy::Replace to "
+                                "replace it deliberately");
+}
+
+}  // namespace
+
+void ToolRegistry::registerTool(ToolPtr tool, OverwritePolicy policy) {
+    checkNotNull(tool);
     const std::string name = tool->name();
     checkToolName(name);
     std::lock_guard<std::mutex> lock(mutex_);
     if (policy == OverwritePolicy::Error && tools_.count(name) != 0) {
-        throw std::invalid_argument("corvus: tool '" + name +
-                                    "' is already registered — pass OverwritePolicy::Replace to "
-                                    "replace it deliberately");
+        throwNameTaken(name);
     }
     tools_[name] = std::move(tool);
+}
+
+void ToolRegistry::registerTools(const std::vector<ToolPtr>& tools) {
+    // name() is user code, so it runs before the lock is taken.
+    std::vector<std::string> names;
+    names.reserve(tools.size());
+    for (const ToolPtr& tool : tools) {
+        checkNotNull(tool);
+        names.push_back(tool->name());
+        checkToolName(names.back());
+    }
+
+    // Build the result aside and swap it in, so a throw changes nothing.
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::map<std::string, ToolPtr> next = tools_;
+    for (std::size_t i = 0; i < tools.size(); ++i) {
+        const auto inserted = next.emplace(names[i], tools[i]);
+        if (!inserted.second && inserted.first->second != tools[i]) {
+            throwNameTaken(names[i]);
+        }
+    }
+    tools_.swap(next);
 }
 
 ToolPtr ToolRegistry::get(const std::string& name) const {

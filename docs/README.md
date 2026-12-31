@@ -24,9 +24,9 @@ Start here. Pick the reading path that matches why you're here.
 
 | Doc | Purpose | Status | Last updated |
 |---|---|---|---|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Big picture, patterns, invariants, decisions | Current | 2026-12-16 |
-| [CODE_TOUR.md](CODE_TOUR.md) | File-by-file, function-by-function walkthrough | Current | 2026-12-16 |
-| [HISTORY.md](HISTORY.md) | Eras, decisions, and commits, step by step | Current | 2026-12-16 |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Big picture, patterns, invariants, decisions | Current | 2026-12-30 |
+| [CODE_TOUR.md](CODE_TOUR.md) | File-by-file, function-by-function walkthrough | Current | 2026-12-30 |
+| [HISTORY.md](HISTORY.md) | Eras, decisions, and commits, step by step | Current | 2026-12-30 |
 | [specs/2026-06-29-jarvis-cpp-design.md](specs/2026-06-29-jarvis-cpp-design.md) | Original strategy, architecture, roadmap | Current (decision record) | 2026-10-08 |
 | [specs/2026-07-04-memory-design.md](specs/2026-07-04-memory-design.md) | Memory v2: view policies, atomic commits, cache-friendly trimming, backstop, SQLite persistence | Current (decision record, v2) | 2026-10-08 |
 | [specs/2026-07-06-phase0-hardening-design.md](specs/2026-07-06-phase0-hardening-design.md) | Phase 0 API hardening | Implemented | 2026-07-06 |

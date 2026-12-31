@@ -52,6 +52,27 @@ TEST_CASE("registering a null tool throws") {
     CHECK_THROWS(reg.registerTool(nullptr));
 }
 
+TEST_CASE("registerTools adds every tool, or none if one is rejected") {
+    ToolRegistry reg;
+    const ToolPtr search = trivial("search", "original");
+    reg.registerTool(search);
+
+    CHECK_THROWS_AS(reg.registerTools({trivial("delete_file"), trivial("search")}),
+                    std::invalid_argument);  // name taken by a different tool
+    CHECK_THROWS_AS(reg.registerTools({trivial("delete_file"), trivial("bad name")}),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(reg.registerTools({trivial("delete_file"), nullptr}), std::invalid_argument);
+    CHECK_THROWS_AS(reg.registerTools({trivial("x"), trivial("x")}), std::invalid_argument);
+    CHECK(reg.size() == 1);
+    CHECK((reg.get("search") == search));
+
+    // The same tool object again is fine: a repeated build() does this.
+    reg.registerTools({search, trivial("a"), trivial("b")});
+    CHECK(reg.size() == 3);
+    reg.registerTools({});
+    CHECK(reg.size() == 3);
+}
+
 TEST_CASE("tool names every provider accepts register") {
     ToolRegistry reg;
     for (const std::string& name :

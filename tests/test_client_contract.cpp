@@ -150,10 +150,60 @@ TEST_CASE("stop: refusal and filtered with no content store nothing and say why"
     CHECK(memory->context().empty());  // not even the task: it is stored only with a reply
 }
 
-TEST_CASE("stop: a turn with only provider content is still stored") {
+TEST_CASE("stop: a refused or filtered partial answer is returned but never stored") {
+    StopReason reason = StopReason::Refusal;
+    RunEnd expectedEnd = RunEnd::Refusal;
+    SUBCASE("refusal") {}
+    SUBCASE("filtered") {
+        reason = StopReason::Filtered;
+        expectedEnd = RunEnd::Filtered;
+    }
+
     auto memory = inMemory();
     auto mock = std::make_shared<MockLLM>();
-    LLMResponse r = stopped(StopReason::Refusal);
+    LLMResponse r = stopped(reason, "Sure, first you");
+    r.providerContent.format = "test-format";
+    r.providerContent.json = "[]";
+    mock->respond(r).reply("Paris");
+    auto agent = AgentBuilder().withModel(mock).withMemory(memory).build();
+
+    RunResult res = agent.run("something the model declines");
+
+    CHECK(res.end == expectedEnd);
+    CHECK(res.output == "Sure, first you");
+    CHECK(memory->context().empty());
+
+    // The next task goes out without the refused one, so it isn't declined too.
+    CHECK(agent.run("Capital of France?").output == "Paris");
+    REQUIRE(mock->requests().size() == 2);
+    REQUIRE(mock->requests()[1].messages.size() == 1);
+    CHECK(mock->requests()[1].messages[0].content == "Capital of France?");
+}
+
+TEST_CASE("stop: a refusal keeps the exchanges already committed in the run") {
+    auto memory = inMemory();
+    auto count = std::make_shared<int>(0);
+    auto mock = std::make_shared<MockLLM>();
+    mock->callTool("probe", "{}");
+    mock->respond(stopped(StopReason::Refusal, "I can't"));
+    auto agent = AgentBuilder()
+                     .withModel(mock)
+                     .withMemory(memory)
+                     .withTool(countingTool("probe", count))
+                     .build();
+
+    agent.run("go");
+
+    CHECK(*count == 1);
+    auto ctx = memory->context();
+    REQUIRE(ctx.size() == 3);  // task, tool call, result: the tool really ran
+    CHECK(ctx[2].role == "tool");
+}
+
+TEST_CASE("stop: a cut-off turn with only provider content is still stored") {
+    auto memory = inMemory();
+    auto mock = std::make_shared<MockLLM>();
+    LLMResponse r = stopped(StopReason::MaxTokens);
     r.providerContent.format = "test-format";
     r.providerContent.json = R"([{"type":"thinking","signature":"s"}])";
     mock->respond(r);

@@ -28,9 +28,13 @@ add_executable(corvus_tests
   test_client_contract.cpp
   test_exchange_commits.cpp
   test_transport_contract.cpp
+  test_transport_localhost.cpp
   test_version.cpp
 )
 target_link_libraries(corvus_tests PRIVATE corvus::corvus doctest_header)
+if(WIN32)
+  target_link_libraries(corvus_tests PRIVATE ws2_32)  # local_server.h
+endif()
 target_compile_definitions(corvus_tests PRIVATE CORVUS_PROJECT_VERSION="${PROJECT_VERSION}")
 
 add_test(NAME corvus_tests COMMAND corvus_tests)

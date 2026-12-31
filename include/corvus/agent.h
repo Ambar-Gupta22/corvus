@@ -94,8 +94,9 @@ struct AgentLimits {
 //    while the run is in flight.
 //  - Memory receives whole exchanges only: the task (first exchange), the
 //    model's reply and every tool result, in one Memory::appendAll. The task
-//    is stored only together with a reply. An exchange that fails is not
-//    stored at all, so memory never holds a tool call without its result.
+//    is stored only together with a reply. An exchange that fails, or that
+//    the model refuses or a filter blocks, is not stored at all, so memory
+//    never holds a tool call without its result.
 class Agent {
 public:
     // Prefer AgentBuilder, which validates and fills defaults; these
@@ -112,17 +113,24 @@ public:
     // callbacks run on the calling thread. Throws std::logic_error if a run is
     // already in flight. A failed model call throws LLMError (any kind except
     // Cancelled, which ends the run with RunEnd::Cancelled); other exceptions
-    // from the client or a callback propagate unchanged. Either way the failed
-    // exchange is not stored, and the same task can be run again. runAsync
-    // reports the same exceptions at future.get().
+    // from the client or a callback propagate unchanged. runAsync reports the
+    // same exceptions at future.get().
+    // After a failure: only the failed exchange is dropped. If it was the
+    // run's first, memory is as it was before the run, and the same task can
+    // be run again. If not, the task and the finished exchanges are stored and
+    // their tools have run, so ask the model to continue instead: running the
+    // task again would store it twice and could repeat those tools' actions.
     RunResult run(const std::string& task, const AgentCallbacks& callbacks = {});
 
     // Non-blocking: returns immediately with a future. Pass a CancelToken to
     // stop it cooperatively (e.g. from a ROS2 spin loop or game thread).
     // Callbacks run on the worker thread, so they must be thread-safe.
-    // Cancellation is checked at the start of each loop iteration.
-    std::future<RunResult> runAsync(const std::string& task, CancelToken token = {},
-                                    AgentCallbacks callbacks = {});
+    // Cancel is checked before and after each model call and before each tool.
+    // Keep the future: its destructor BLOCKS until the run has finished (it
+    // comes from std::async). To drop a run early, cancel the token first; the
+    // destructor then waits only for the step in progress.
+    [[nodiscard]] std::future<RunResult> runAsync(const std::string& task, CancelToken token = {},
+                                                  AgentCallbacks callbacks = {});
 
     // Multi-part task (e.g. a camera frame and a question). Becomes one user
     // message with these blocks, in order:
@@ -133,8 +141,9 @@ public:
     // image/jpeg, image/png, image/gif or image/webp (runAsync: at
     // future.get()). Otherwise the same semantics as the string overloads.
     RunResult run(std::vector<ContentBlock> task, const AgentCallbacks& callbacks = {});
-    std::future<RunResult> runAsync(std::vector<ContentBlock> task, CancelToken token = {},
-                                    AgentCallbacks callbacks = {});
+    [[nodiscard]] std::future<RunResult> runAsync(std::vector<ContentBlock> task,
+                                                  CancelToken token = {},
+                                                  AgentCallbacks callbacks = {});
 
 private:
     // Everything a run needs, owned by shared_ptr so an in-flight run keeps

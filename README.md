@@ -83,7 +83,7 @@ auto agent = AgentBuilder()
 > [!NOTE]
 > Today `anthropic()`, `openai()` and `ollama()` throw a clear "lands in Phase 1" error. The API is fixed now, so your code doesn't change when the backends arrive.
 
-**Give it instructions, and handle failures.** The system prompt is agent configuration: it is sent first in every request and never stored in the conversation, so clearing memory can't remove it. A failed model call throws a typed `LLMError`, and nothing from the failed exchange is kept, so you can simply run the same task again:
+**Give it instructions, and handle failures.** The system prompt is agent configuration: it is sent first in every request and never stored in the conversation, so clearing memory can't remove it. A failed model call throws a typed `LLMError`, and nothing from the failed exchange is kept:
 
 ```cpp
 auto agent = AgentBuilder()
@@ -99,6 +99,8 @@ try {
     else std::cerr << e.what() << " (request " << e.requestId() << ")\n";
 }
 ```
+
+If the run's **first** model call failed, the conversation is exactly as it was, so you can run the same task again. If a later one failed, the finished steps stay in memory and their tools have already acted. Ask the agent to continue instead (`agent.run("Please continue")`): sending the task again could make it repeat an action, such as a second email.
 
 `MockLLM` never fails on its own; script a failure with `model->fail(LLMError(...))` to test this path. The real clients that throw `LLMError` arrive with the Phase 1 backends.
 
@@ -184,7 +186,7 @@ if (shutdownRequested) cancel.cancel();
 RunResult result = pending.get();  // result.end == RunEnd::Cancelled if cancelled
 ```
 
-You can safely destroy the `Agent` while a run is in flight: the future keeps everything it needs alive.
+You can safely destroy the `Agent` while a run is in flight: the future keeps everything it needs alive. Keep that future, though. Destroying it **waits** for the run to finish, so `agent.runAsync(...)` with the result ignored blocks (the compiler warns). To drop a run early, cancel its token first.
 
 ### Observe every step
 
@@ -298,7 +300,7 @@ sequenceDiagram
 ### Guarantees the design is built on
 
 - **Conversation history matches real provider formats.** Each tool result is paired with the call that requested it, so the history can be sent to Anthropic or OpenAI as is.
-- **History is never half-written.** Memory receives each exchange (the model's reply and every tool result) in one commit. A failed model call or a tool that throws can't leave a tool call without its result.
+- **History is never half-written.** Memory receives each exchange (the model's reply and every tool result) in one commit. A failed model call or a tool that throws can't leave a tool call without its result. An answer the model refused or a filter blocked isn't stored, so it can't get later questions refused too.
 - **One run at a time per agent, enforced.** Overlapping runs throw instead of corrupting history. Build a second agent for concurrent work.
 - **Two builds, two agents.** Every `build()` gets its own memory and registry unless you share them on purpose.
 - **Public headers are a contract.** Standard library types only. Third-party libraries are linked privately and never leak into your build.
@@ -318,7 +320,7 @@ target_link_libraries(your_target PRIVATE corvus::corvus)
 
 Our tests are skipped automatically when corvus is used as a dependency. After `cmake --install`, `find_package(corvus)` works too. Pin a release tag once v0.1 ships; until then, `main` is kept green.
 
-**Requirements:** CMake ≥ 3.18 and a C++17 compiler (GCC ≥ 9, Clang ≥ 10, MSVC 2019+). Dependencies are fetched automatically. OpenSSL is optional: with it you get HTTPS; without it corvus still builds, since offline and local use don't need it.
+**Requirements:** CMake ≥ 3.18 and a C++17 compiler (GCC ≥ 9, Clang ≥ 10, MSVC 2019+). Dependencies are fetched automatically. OpenSSL (3.0 or newer) is optional: with it you get HTTPS; without it corvus still builds, since offline and local use don't need it.
 
 ## Build from source
 
@@ -332,7 +334,8 @@ ctest --test-dir build -C Release --output-on-failure
 |---|---|---|
 | `CORVUS_BUILD_TESTS` | ON when top-level | Build the test suite |
 | `CORVUS_BUILD_EXAMPLES` | OFF | Build `mock_quickstart` |
-| `CORVUS_ENABLE_TLS` | ON | HTTPS via OpenSSL, if found |
+| `CORVUS_ENABLE_TLS` | ON | HTTPS via OpenSSL ≥ 3.0, if found |
+| `BUILD_SHARED_LIBS` | OFF | Build corvus as a shared library |
 
 ## Testing
 

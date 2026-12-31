@@ -58,6 +58,14 @@ public:
         Script s = std::move(scripts_.front());
         scripts_.pop_front();
 
+        // Status 0 = no HTTP exchange: like the real transport, report the
+        // error text and nothing else.
+        if (s.response.status == 0) {
+            HttpResponse r;
+            r.error = std::move(s.response.error);
+            return r;
+        }
+
         // Normalize the scripted payload: an enqueue()'d response carries its
         // bytes in body, an enqueueStream() carries them in chunks.
         std::vector<std::string> payload = s.chunks;

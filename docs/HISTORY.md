@@ -444,6 +444,85 @@ separately.
 
 ---
 
+## Era 16 — Loop safety fixes (December 30, 2026)
+
+**Commit:** `402a93f` ([PR #14](https://github.com/Ambar-Gupta22/corvus/pull/14)).
+
+**Goal.** A code review before the first real client found problems in code that is already merged.
+This is the first of three fix branches; the transport and the build follow.
+
+**What was wrong, and the fix**
+- **A tool could run after a cancel.** The loop checked for cancel before asking the tool gate, but
+  not after. An operator could press stop while an "allow this move?" dialog was open, and the robot
+  moved if the dialog then said yes. The loop now checks again after the gate.
+- **A refusal could block the whole conversation.** The refused question and partial answer were
+  stored and sent again with every later request. Now only a cut-off (`MaxTokens`) answer is stored,
+  so "continue" still works; a refused or filtered exchange is dropped. This reverses part of
+  decision 3 in the [client contract](specs/2026-12-08-client-contract-design.md), following
+  Anthropic's advice to discard partial output after a refusal.
+- **A failed `build()` left tools in a shared registry**, so another agent could offer them. The new
+  `ToolRegistry::registerTools` adds all tools or none.
+- **`runAsync` with its result ignored blocked the caller**, because a `std::async` future waits in
+  its destructor. It is now `[[nodiscard]]`, and the wait is documented. Running on our own threads
+  would remove it, but a thread still running at program exit is a worse problem.
+- **The README said a failed run can always be repeated.** That holds only if the first model call
+  failed. Later, finished tools have already acted, so the advice is now to ask the model to
+  continue.
+- **`MockHttpTransport` lost the error text** of a scripted network failure.
+
+6 new tests (138 cases total).
+
+---
+
+## Era 17 — Transport fixes (December 30, 2026)
+
+**Commit:** `7fb5d50` ([PR #15](https://github.com/Ambar-Gupta22/corvus/pull/15)).
+
+**Goal.** The second of the three fix branches: problems in the network layer that a mock can't show.
+
+**What was wrong, and the fix**
+- **A server hanging up mid-upload killed the process** on Linux and macOS. Writing to a closed
+  connection raises the `SIGPIPE` signal, whose default action is to end the program. The transport
+  now blocks it during a request (Linux) or turns it off on the socket (macOS), and leaves the
+  caller's signal setup as it was.
+- **Most requests could wait a full second.** For bodies over 1 KB, cpp-httplib asks the server for
+  permission to send, and waits a second if the server ignores the question. The limit is now 1 MB.
+  Turning it off was the first plan, but a test showed that an early "413 too large" was then lost.
+- **Our copy of cpp-httplib could be mixed up with the application's.** It now has its own namespace,
+  and CI checks the built library for leftovers.
+
+These tests need a real connection, so the suite now has a small server on `127.0.0.1`. The clients
+themselves are still tested with mocks. HTTPS uses the same `SIGPIPE` guard but has no test yet.
+
+4 new tests (142 cases total), and one more on Linux and macOS.
+
+---
+
+## Era 18 — Build and packaging fixes (December 30, 2026)
+
+**Commit:** `90f4ed5` ([PR #17](https://github.com/Ambar-Gupta22/corvus/pull/17)).
+
+**Goal.** The last of the three fix branches: problems that appear only when another project uses
+corvus.
+
+**What was wrong, and the fix**
+- **corvus could compile against the application's libraries.** FetchContent names are global and the
+  first declaration wins, so an application that fetched its own `nlohmann_json` handed corvus that
+  copy. Our names now carry a `corvus_` prefix.
+- **corvus set the application's build type** to Release if it had none. Now only for its own builds.
+- **A static corvus wasn't built to go into a shared library**, which ROS2 components and engine
+  plugins are. It is now compiled as position-independent code.
+- **`BUILD_SHARED_LIBS=ON` on Windows** made a DLL that nothing could link to. Its symbols are now
+  exported.
+- **OpenSSL 1.1 broke the build**, because cpp-httplib needs 3.0. An older version now counts as not
+  found: corvus builds without HTTPS and says so.
+- Two files of the maintainer's own tooling (`install.ps1`, `skills-lock.json`) left the repository.
+
+CI now builds [`tests/consumer`](../tests/consumer/CMakeLists.txt), a separate project that uses
+corvus from source and installed.
+
+---
+
 ## What's next
 
 The remaining Phase 1 branches (Anthropic and OpenAI clients, retries, per-tool timeout, SQLite

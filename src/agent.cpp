@@ -315,7 +315,7 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
         } catch (const LLMError& e) {
             // A cancelled call is a normal way to end; every other failure
             // (and any non-LLMError exception) reaches the caller, with this
-            // exchange dropped so the same task can simply be run again.
+            // exchange dropped so memory never holds half of it.
             if (e.kind() == LLMError::Kind::Cancelled) {
                 return endCancelled(i + 1);
             }
@@ -329,13 +329,16 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
         }
 
         // Cut off, refused or filtered: run none of its tools (a cut-off tool
-        // call may be half-written) and end the run. A text-only turn is kept
-        // so the user can say "continue"; a turn with tool calls is not, since
-        // its calls would have no paired results.
+        // call may be half-written) and end the run. A cut-off text-only turn
+        // is kept so the user can say "continue"; a turn with tool calls is
+        // not, since its calls would have no paired results. A refused or
+        // filtered exchange is never kept: sent again with every later
+        // request, it could get those declined too.
         if (response.stopReason != StopReason::Complete) {
             const bool hasContent =
                 !response.text.empty() || !response.providerContent.empty();
-            if (response.toolCalls.empty() && hasContent) {
+            if (response.stopReason == StopReason::MaxTokens && response.toolCalls.empty() &&
+                hasContent) {
                 Message partialMsg;
                 partialMsg.role = "assistant";
                 partialMsg.content = response.text;
@@ -384,7 +387,7 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
         // Every requested call gets exactly one paired result, even when it is
         // skipped or denied: providers reject an unanswered tool call. Check
         // order: cancelled -> per-turn cap -> per-run cap -> lookup -> gate ->
-        // execute.
+        // cancelled again (the gate may have waited) -> execute.
         for (std::size_t k = 0; k < response.toolCalls.size(); ++k) {
             const ToolCall& call = response.toolCalls[k];
             if (callbacks.onToolCall) {
@@ -418,6 +421,11 @@ RunResult Agent::runImpl(const std::shared_ptr<State>& state, Message task,
                         toolResult = ToolResult::fatal(
                             decision.reason.empty() ? "denied" : "denied: " + decision.reason);
                         ++result.toolCallsDenied;
+                    } else if (token.cancelled()) {
+                        // Cancel fired while the gate was deciding. A gate
+                        // that can't see the token may still say "allow".
+                        toolResult = ToolResult::fatal("skipped: run cancelled");
+                        ++result.toolCallsSkipped;
                     } else {
                         ToolContext ctx;
                         ctx.cancel = token;

@@ -500,7 +500,7 @@ themselves are still tested with mocks. HTTPS uses the same `SIGPIPE` guard but 
 
 ## Era 18 — Build and packaging fixes (December 30, 2026)
 
-**Commit:** *(added after merge)*.
+**Commit:** `90f4ed5` ([PR #17](https://github.com/Ambar-Gupta22/corvus/pull/17)).
 
 **Goal.** The last of the three fix branches: problems that appear only when another project uses
 corvus.
